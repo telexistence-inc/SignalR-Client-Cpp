@@ -11,6 +11,8 @@ set (SOURCES
   logger_tests.cpp
   memory_log_writer.cpp
   negotiate_tests.cpp
+  reconnect_policy_tests.cpp
+  reconnect_tests.cpp
   signalrclienttests.cpp
   stdafx.cpp
   test_http_client.cpp
@@ -56,6 +58,8 @@ list (APPEND SOURCES
   ../../src/signalrclient/json_hub_protocol.cpp
   ../../src/signalrclient/logger.cpp
   ../../src/signalrclient/negotiate.cpp
+  ../../src/signalrclient/reconnect_policy.cpp
+  ../../src/signalrclient/reconnector.cpp
   ../../src/signalrclient/signalr_client_config.cpp
   ../../src/signalrclient/signalr_value.cpp
   ../../src/signalrclient/signalr_default_scheduler.cpp

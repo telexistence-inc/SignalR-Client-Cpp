@@ -12,6 +12,7 @@
 #include "log_writer.h"
 #include "signalr_client_config.h"
 #include "signalr_value.h"
+#include "reconnect_policy.h"
 
 namespace signalr
 {
@@ -44,6 +45,11 @@ namespace signalr
 
         SIGNALRCLIENT_API void __cdecl set_disconnected(const std::function<void __cdecl(std::exception_ptr)>& disconnected_callback);
 
+        // With automatic reconnect: called with the error when the connection is lost and retrying starts.
+        SIGNALRCLIENT_API void __cdecl set_reconnecting(const std::function<void __cdecl(std::exception_ptr)>& reconnecting_callback);
+        // With automatic reconnect: called with the new connection id once a retry succeeded.
+        SIGNALRCLIENT_API void __cdecl set_reconnected(const std::function<void __cdecl(const std::string&)>& reconnected_callback);
+
         SIGNALRCLIENT_API void __cdecl set_client_config(const signalr_client_config& config);
 
         SIGNALRCLIENT_API void __cdecl on(const std::string& event_name, const method_invoked_handler& handler);
@@ -59,7 +65,7 @@ namespace signalr
             trace_level trace_level = trace_level::info, std::shared_ptr<log_writer> log_writer = nullptr,
             std::function<std::shared_ptr<http_client>(const signalr_client_config&)> http_client_factory = nullptr,
             std::function<std::shared_ptr<websocket_client>(const signalr_client_config&)> websocket_factory = nullptr,
-            bool skip_negotiation = false);
+            bool skip_negotiation = false, std::shared_ptr<reconnect_policy> reconnect_policy = nullptr);
 
         std::shared_ptr<hub_connection_impl> m_pImpl;
     };

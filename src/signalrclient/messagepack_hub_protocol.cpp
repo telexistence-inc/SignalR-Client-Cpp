@@ -262,6 +262,32 @@ namespace signalr
 
             break;
         }
+        case message_type::close:
+        {
+            auto close = static_cast<close_message const*>(hub_message);
+
+            packer.pack_array(3);
+            packer.pack_int(static_cast<int>(message_type::close));
+            if (close->error.empty())
+            {
+                packer.pack_nil();
+            }
+            else
+            {
+                packer.pack_str(static_cast<uint32_t>(close->error.length()));
+                packer.pack_str_body(close->error.data(), static_cast<uint32_t>(close->error.length()));
+            }
+            if (close->allow_reconnect)
+            {
+                packer.pack_true();
+            }
+            else
+            {
+                packer.pack_false();
+            }
+
+            break;
+        }
         default:
             break;
         }
@@ -431,6 +457,38 @@ namespace signalr
             case message_type::ping:
             {
                 vec.emplace_back(std::unique_ptr<hub_message>(new ping_message()));
+                break;
+            }
+            case message_type::close:
+            {
+                if (num_elements_of_message < 2)
+                {
+                    throw signalr_exception("close message has too few properties");
+                }
+
+                std::string error;
+                if (msgpack_obj_index->type == msgpack::type::STR)
+                {
+                    error.append(msgpack_obj_index->via.str.ptr, msgpack_obj_index->via.str.size);
+                }
+                else if (msgpack_obj_index->type != msgpack::type::NIL)
+                {
+                    throw signalr_exception("reading 'error' as string failed");
+                }
+                ++msgpack_obj_index;
+
+                // AllowReconnect came with ASP.NET Core 3.1; older servers leave it out.
+                bool allow_reconnect = false;
+                if (num_elements_of_message > 2)
+                {
+                    if (msgpack_obj_index->type != msgpack::type::BOOLEAN)
+                    {
+                        throw signalr_exception("reading 'allowReconnect' as bool failed");
+                    }
+                    allow_reconnect = msgpack_obj_index->via.boolean;
+                }
+
+                vec.emplace_back(std::unique_ptr<hub_message>(new close_message(std::move(error), allow_reconnect)));
                 break;
             }
             // TODO: other message types

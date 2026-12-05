@@ -97,10 +97,36 @@ int main()
 - `set_handshake_timeout()`, `set_server_timeout()`, `set_keepalive_interval()`: as in the other SignalR clients.
 - `set_scheduler()`: where callbacks run, see below.
 
+### Reconnecting
+
+By default a lost connection ends in the disconnected callback. With automatic reconnect, the connection
+retries instead, like the .NET and JavaScript clients' `withAutomaticReconnect()`:
+
+```cpp
+auto connection = signalr::hub_connection_builder::create(url)
+    .with_automatic_reconnect()   // retries after 0, 2, 10 and 30 seconds, then gives up
+    .build();
+
+connection.set_reconnecting([](std::exception_ptr error) { /* connection lost, retrying */ });
+connection.set_reconnected([](const std::string& connection_id) { /* connected again */ });
+connection.set_disconnected([](std::exception_ptr error) { /* stopped, or gave up retrying */ });
+```
+
+- `with_automatic_reconnect({ 0s, 1s, 5s })` retries once per delay.
+- `with_automatic_reconnect(std::make_shared<signalr::backoff_reconnect_policy>(1s, 30s))` retries right away,
+  then after 1, 2, 4 … seconds, at most 30 seconds apart, and never gives up (pass a third argument to cap
+  the attempts). That suits a client that must stay connected.
+- Any other strategy: derive from `signalr::reconnect_policy` and implement `next_retry_delay()`.
+
+While retrying, the state is `connection_state::reconnecting`. `invoke()` and `send()` fail fast then; handlers
+registered with `on()` keep working after reconnecting. `stop()` ends the retrying, and `start()` is refused
+until it has. The connection does not retry after `stop()`, after a failed `start()`, or when the server closes
+it without allowing a reconnect (as `Context.Abort()` does in a hub).
+
 ### Threads
 
 All I/O runs on one internal thread. Callbacks (`on` handlers, `invoke`/`send`/`start`/`stop` completions, the
-disconnected callback) never run on it: they run on the connection's scheduler, by default a pool of five worker
+disconnected, reconnecting and reconnected callbacks) never run on it: they run on the connection's scheduler, by default a pool of five worker
 threads. Don't block a callback for long, though; while it blocks, it holds a worker thread, and messages of a
 connection are processed one after the other.
 

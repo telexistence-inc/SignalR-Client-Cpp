@@ -13,6 +13,8 @@
 #include "logger.h"
 #include "cancellation_token_source.h"
 #include "connection_impl.h"
+#include "reconnector.h"
+#include "signalrclient/reconnect_policy.h"
 
 namespace signalr
 {
@@ -28,7 +30,8 @@ namespace signalr
     public:
         static std::shared_ptr<hub_connection_impl> create(const std::string& url, std::unique_ptr<hub_protocol>&& hub_protocol,
             trace_level trace_level, const std::shared_ptr<log_writer>& log_writer, std::function<std::shared_ptr<http_client>(const signalr_client_config&)> http_client_factory,
-            std::function<std::shared_ptr<websocket_client>(const signalr_client_config&)> websocket_factory, bool skip_negotiation = false);
+            std::function<std::shared_ptr<websocket_client>(const signalr_client_config&)> websocket_factory, bool skip_negotiation = false,
+            std::shared_ptr<reconnect_policy> reconnect_policy = nullptr);
 
         hub_connection_impl(const hub_connection_impl&) = delete;
         hub_connection_impl& operator=(const hub_connection_impl&) = delete;
@@ -46,18 +49,20 @@ namespace signalr
 
         void set_client_config(const signalr_client_config& config);
         void set_disconnected(const std::function<void(std::exception_ptr)>& disconnected);
+        void set_reconnecting(const std::function<void(std::exception_ptr)>& reconnecting);
+        void set_reconnected(const std::function<void(const std::string&)>& reconnected);
 
     private:
         hub_connection_impl(const std::string& url, std::unique_ptr<hub_protocol>&& hub_protocol, trace_level trace_level,
             const std::shared_ptr<log_writer>& log_writer, std::function<std::shared_ptr<http_client>(const signalr_client_config&)> http_client_factory,
             std::function<std::shared_ptr<websocket_client>(const signalr_client_config&)> websocket_factory,
-            bool skip_negotiation);
+            bool skip_negotiation, std::shared_ptr<reconnect_policy> reconnect_policy);
 
         std::shared_ptr<connection_impl> m_connection;
         logger m_logger;
         callback_manager m_callback_manager;
         std::unordered_map<std::string, std::function<void(const std::vector<signalr::value>&)>, case_insensitive_hash, case_insensitive_equals> m_subscriptions;
-        bool m_handshakeReceived;
+        std::atomic<bool> m_handshakeReceived;
         std::shared_ptr<completion_event> m_handshakeTask;
         std::function<void(std::exception_ptr)> m_disconnected;
         std::shared_ptr<cancellation_token_source> m_disconnect_cts;
@@ -71,7 +76,33 @@ namespace signalr
         std::mutex m_stop_callback_lock;
         std::vector<std::function<void(std::exception_ptr)>> m_stop_callbacks;
 
+        std::shared_ptr<reconnect_policy> m_reconnect_policy;
+        std::function<void(std::exception_ptr)> m_reconnecting;
+        std::function<void(const std::string&)> m_reconnected;
+        // Cleared once the server sends a close message without allowReconnect.
+        std::atomic<bool> m_close_allows_reconnect;
+
+        // Guards the fields below, which decide what a lost connection turns into.
+        mutable std::mutex m_reconnect_lock;
+        std::shared_ptr<reconnector> m_reconnector;
+        bool m_stop_requested;
+        // A canceled or failed reconnect is reporting disconnected once the last attempt's connection is gone.
+        bool m_finishing_reconnect;
+        // Connections that started but whose disconnect has not been handled yet.
+        int m_open_connections;
+        // The connection of a successful attempt was lost again before the reconnect had finished.
+        bool m_lost_during_reconnect;
+        std::exception_ptr m_lost_during_reconnect_reason;
+
         void initialize();
+
+        void start_internal(std::function<void(std::exception_ptr)> callback) noexcept;
+        // connection_closed is false when re-handling a loss that was already counted.
+        void handle_disconnected(std::exception_ptr exception, bool connection_closed = true);
+        void on_reconnect_finished(reconnector::outcome outcome, std::exception_ptr exception);
+        void finish_reconnect(std::exception_ptr reason);
+        void complete_stop_callbacks(std::exception_ptr exception);
+        void invoke_user_callback(const char* name, const std::function<void()>& callback) const;
 
         void process_message(std::string&& message);
 

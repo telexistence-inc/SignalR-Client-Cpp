@@ -14,8 +14,10 @@ namespace signalr
 {
     hub_connection::hub_connection(const std::string& url, std::unique_ptr<hub_protocol>&& hub_protocol,
         trace_level trace_level, std::shared_ptr<log_writer> log_writer, std::function<std::shared_ptr<http_client>(const signalr_client_config&)> http_client_factory,
-        std::function<std::shared_ptr<websocket_client>(const signalr_client_config&)> websocket_factory, const bool skip_negotiation)
-        : m_pImpl(hub_connection_impl::create(url, std::move(hub_protocol), trace_level, log_writer, http_client_factory, websocket_factory, skip_negotiation))
+        std::function<std::shared_ptr<websocket_client>(const signalr_client_config&)> websocket_factory, const bool skip_negotiation,
+        std::shared_ptr<reconnect_policy> reconnect_policy)
+        : m_pImpl(hub_connection_impl::create(url, std::move(hub_protocol), trace_level, log_writer, http_client_factory, websocket_factory, skip_negotiation,
+            std::move(reconnect_policy)))
     {}
 
     hub_connection::hub_connection(hub_connection&& rhs) noexcept
@@ -124,6 +126,26 @@ namespace signalr
         }
 
         m_pImpl->set_disconnected(disconnected_callback);
+    }
+
+    void hub_connection::set_reconnecting(const std::function<void(std::exception_ptr)>& reconnecting_callback)
+    {
+        if (!m_pImpl)
+        {
+            throw signalr_exception("set_reconnecting() cannot be called on destructed hub_connection instance");
+        }
+
+        m_pImpl->set_reconnecting(reconnecting_callback);
+    }
+
+    void hub_connection::set_reconnected(const std::function<void(const std::string&)>& reconnected_callback)
+    {
+        if (!m_pImpl)
+        {
+            throw signalr_exception("set_reconnected() cannot be called on destructed hub_connection instance");
+        }
+
+        m_pImpl->set_reconnected(reconnected_callback);
     }
 
     void hub_connection::set_client_config(const signalr_client_config& config)

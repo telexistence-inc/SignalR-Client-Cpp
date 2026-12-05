@@ -155,6 +155,7 @@ namespace signalr
             m_disconnect_cts->reset();
             m_start_completed_event.reset();
             m_connection_id = "";
+            m_stop_error = nullptr;
         }
 
         m_scheduler = m_signalr_client_config.get_scheduler();
@@ -725,6 +726,20 @@ namespace signalr
 
             change_state(connection_state::disconnected);
             m_transport = nullptr;
+
+            // drops the start's cancel callback, which the next start() requires
+            try
+            {
+                m_disconnect_cts->cancel();
+            }
+            catch (const std::exception& ex)
+            {
+                if (m_logger.is_enabled(trace_level::warning))
+                {
+                    m_logger.log(trace_level::warning, std::string("disconnect event threw an exception in stop_connection: ")
+                        .append(ex.what()));
+                }
+            }
         }
 
         if (error)
@@ -862,6 +877,8 @@ namespace signalr
             return "disconnecting";
         case connection_state::disconnected:
             return "disconnected";
+        case connection_state::reconnecting:
+            return "reconnecting";
         default:
             assert(false);
             return "(unknown)";

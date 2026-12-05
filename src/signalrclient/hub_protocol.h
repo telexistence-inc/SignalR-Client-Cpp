@@ -66,6 +66,16 @@ namespace signalr
         ping_message() : hub_message(signalr::message_type::ping) {}
     };
 
+    struct close_message : hub_message
+    {
+        close_message(const std::string& error, bool allow_reconnect)
+            : hub_message(signalr::message_type::close), error(error), allow_reconnect(allow_reconnect)
+        { }
+
+        std::string error;
+        bool allow_reconnect;
+    };
+
     class hub_protocol
     {
     public:
