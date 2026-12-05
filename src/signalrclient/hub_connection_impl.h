@@ -48,6 +48,8 @@ namespace signalr
             std::function<void(const signalr::value&, std::exception_ptr)> callback) noexcept;
         void send(const std::string& method_name, const std::vector<signalr::value>& arguments, const std::vector<std::shared_ptr<client_stream>>& streams,
             std::function<void(std::exception_ptr)> callback) noexcept;
+        void send(const std::string& method_name, const std::vector<signalr::value>& arguments, const std::vector<std::shared_ptr<client_stream>>& streams,
+            on_connection_lost when_lost, std::function<void(std::exception_ptr)> callback) noexcept;
         std::shared_ptr<server_stream> stream(const std::string& method_name, const std::vector<signalr::value>& arguments,
             const std::vector<std::shared_ptr<client_stream>>& streams, std::function<void(const signalr::value&)> on_item,
             std::function<void(std::exception_ptr)> on_complete) noexcept;
@@ -89,6 +91,18 @@ namespace signalr
         std::mutex m_server_streams_lock;
         std::unordered_map<std::string, std::shared_ptr<server_stream_state>> m_server_streams;
 
+        // A send() with on_connection_lost::restart_after_reconnect, sent again after each reconnect.
+        struct restartable_invocation
+        {
+            std::string method_name;
+            std::vector<signalr::value> arguments;
+            std::vector<std::shared_ptr<client_stream_state>> streams;
+            // The connection it was last sent on.
+            uint64_t connection_generation;
+        };
+        std::mutex m_restartable_lock;
+        std::vector<std::shared_ptr<restartable_invocation>> m_restartable_invocations;
+
         std::atomic<int64_t> m_nextActivationServerTimeout;
         std::atomic<int64_t> m_nextActivationSendPing;
 
@@ -125,10 +139,19 @@ namespace signalr
 
         void process_message(std::string&& message);
 
-        // invocation_type is message_type::invocation or message_type::stream_invocation.
-        void invoke_hub_method(message_type invocation_type, const std::string& method_name, const std::vector<signalr::value>& arguments,
+        // invocation_type is message_type::invocation or message_type::stream_invocation. Both return the connection
+        // generation the invocation went out on, or 0 if it was not sent.
+        uint64_t invoke_hub_method(message_type invocation_type, const std::string& method_name, const std::vector<signalr::value>& arguments,
             const std::vector<std::shared_ptr<client_stream_state>>& streams, const std::string& callback_id,
             std::function<void()> set_completion, std::function<void(const std::exception_ptr)> set_exception) noexcept;
+        // Sends an invocation whose streams are bound, and attaches them; leaves the streams alone if sending fails.
+        uint64_t send_invocation(message_type invocation_type, const std::string& method_name, const std::vector<signalr::value>& arguments,
+            const std::vector<std::shared_ptr<client_stream_state>>& streams, const std::vector<std::string>& stream_ids, const std::string& callback_id,
+            std::function<void()> set_completion, std::function<void(const std::exception_ptr)> set_exception) noexcept;
+        void restart_invocations();
+        // The connection stopped for good: the streams of restartable invocations end.
+        void end_restartable_invocations();
+        static bool has_ended(const restartable_invocation& invocation);
         bool bind_streams(const std::vector<std::shared_ptr<client_stream_state>>& streams, std::vector<std::string>& stream_ids);
         void send_stream_message(uint64_t connection_generation, const hub_message& message, std::function<void(std::exception_ptr)> callback);
         static std::vector<std::shared_ptr<client_stream_state>> states_of(const std::vector<std::shared_ptr<client_stream>>& streams);

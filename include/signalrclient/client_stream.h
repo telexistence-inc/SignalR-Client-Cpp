@@ -15,6 +15,18 @@ namespace signalr
     class client_stream_state;
     class hub_connection_impl;
 
+    // What a lost connection does to the client streams of a hub_connection::send().
+    enum class on_connection_lost
+    {
+        // The streams end: writes report an error.
+        end_streams,
+        // With automatic reconnect, the streams outlive the connection. While reconnecting, writes report an error
+        // and the item is dropped. Once reconnected, the hub method is called again with the same arguments: it
+        // starts over and receives what is written from then on. For streams where only the latest item counts,
+        // such as camera frames. The streams end when the connection stops for good.
+        restart_after_reconnect,
+    };
+
     // A stream of values from the client to a hub method parameter of type IAsyncEnumerable<T> or
     // ChannelReader<T>. Pass it to hub_connection::send() or invoke(), then write() items and complete() it:
     //

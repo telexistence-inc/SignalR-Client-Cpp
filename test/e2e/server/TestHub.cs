@@ -50,6 +50,15 @@ public class TestHub : Hub
         await Clients.Caller.SendAsync("Uploaded", await Concat(",", parts));
     }
 
+    // Sends every item back to the caller as it arrives, for a stream that stays open, such as camera frames.
+    public async Task Relay(IAsyncEnumerable<string> parts)
+    {
+        await foreach (var part in parts)
+        {
+            await Clients.Caller.SendAsync("Relayed", part);
+        }
+    }
+
     // Server-to-client streaming: 0, 1, ... count - 1.
     public async IAsyncEnumerable<int> Counter(int count, int delayMs, [EnumeratorCancellation] CancellationToken cancellationToken)
     {

@@ -27,12 +27,17 @@ namespace signalr
         // The invocation was handed to the connection: sends what was queued and everything written later.
         void attach(sender send);
 
+        // The invocation is sent again on a new connection, with the stream under a new id; attach() follows.
+        // A completed stream sends its completion again. Returns false if the stream has failed.
+        bool rebind(const std::string& stream_id);
+
         // The invocation failed, completed or lost its connection: pending and later writes report the error.
         void fail(std::exception_ptr error);
 
         void write(const signalr::value& item, callback done);
         void complete(const std::string& error, callback done);
         bool is_completed() const;
+        bool has_failed() const;
 
     private:
         struct operation
@@ -54,6 +59,7 @@ namespace signalr
         std::deque<operation> m_queue;
         bool m_draining = false;
         bool m_completed = false;
+        std::string m_completion_error;
         std::exception_ptr m_failure;
     };
 }

@@ -8,14 +8,6 @@ using namespace signalr;
 
 namespace
 {
-    void send(hub_connection& connection, const std::string& method)
-    {
-        std::promise<std::exception_ptr> done;
-        auto future = done.get_future();
-        connection.send(method, std::vector<value>(), [&done](std::exception_ptr exception) { done.set_value(exception); });
-        rethrow_if(wait_for(future, method.c_str()));
-    }
-
     void reconnects_after_the_server_drops_the_connection(hub_connection_builder builder)
     {
         auto connection = builder.with_automatic_reconnect().build();

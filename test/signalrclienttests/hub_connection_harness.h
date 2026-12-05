@@ -32,7 +32,11 @@ private:
     std::vector<std::string> m_messages;
 };
 
-signalr::hub_connection create_connection(std::shared_ptr<test_websocket_client> websocket_client);
+// With a reconnect_policy, the connection reconnects automatically; answer_handshake() completes each attempt.
+signalr::hub_connection create_connection(std::shared_ptr<test_websocket_client> websocket_client,
+    std::shared_ptr<signalr::reconnect_policy> reconnect_policy = nullptr);
+
+void answer_handshake(test_websocket_client& websocket_client);
 
 // Starts the connection and answers its handshake.
 void start(signalr::hub_connection& connection, const std::shared_ptr<test_websocket_client>& websocket_client);

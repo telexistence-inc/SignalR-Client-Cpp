@@ -81,10 +81,11 @@ namespace
         std::mutex m_lock;
     };
 
-    std::string send_and_wait(hub_connection& connection, const std::string& method, const std::vector<std::shared_ptr<client_stream>>& streams)
+    // Runs a send() and returns the error it reported, "" on success.
+    std::string wait_for_send(const std::function<void(std::function<void(std::exception_ptr)>)>& send)
     {
         auto sent = manual_reset_event<void>();
-        connection.send(method, std::vector<signalr::value>(), streams, [&sent](std::exception_ptr exception) { sent.set(exception); });
+        send([&sent](std::exception_ptr exception) { sent.set(exception); });
         try
         {
             sent.get();
@@ -95,6 +96,58 @@ namespace
             return e.what();
         }
     }
+
+    std::string send_and_wait(hub_connection& connection, const std::string& method, const std::vector<std::shared_ptr<client_stream>>& streams)
+    {
+        return wait_for_send([&](std::function<void(std::exception_ptr)> callback)
+            {
+                connection.send(method, std::vector<signalr::value>(), streams, callback);
+            });
+    }
+
+    std::string send_restartable_and_wait(hub_connection& connection, const std::vector<signalr::value>& arguments,
+        const std::vector<std::shared_ptr<client_stream>>& streams)
+    {
+        return wait_for_send([&](std::function<void(std::exception_ptr)> callback)
+            {
+                connection.send("Upload", arguments, streams, on_connection_lost::restart_after_reconnect, callback);
+            });
+    }
+
+    std::shared_ptr<reconnect_policy> one_immediate_retry()
+    {
+        return std::make_shared<fixed_delays_reconnect_policy>(std::vector<milliseconds>{ milliseconds(0) });
+    }
+
+    // Drops the connection of a test, and waits for each step of the automatic reconnect.
+    class network
+    {
+    public:
+        network(hub_connection& connection, std::shared_ptr<test_websocket_client> websocket_client)
+            : m_websocket_client(std::move(websocket_client))
+        {
+            connection.set_reconnecting([this](std::exception_ptr) { m_reconnecting.set(); });
+            connection.set_reconnected([this](const std::string&) { m_reconnected.set(); });
+        }
+
+        void lose()
+        {
+            m_websocket_client->receive_message(std::make_exception_ptr(signalr_exception("network down")));
+            m_reconnecting.get();
+        }
+
+        // Restarted invocations are sent by the time this returns.
+        void reconnect()
+        {
+            answer_handshake(*m_websocket_client);
+            m_reconnected.get();
+        }
+
+    private:
+        std::shared_ptr<test_websocket_client> m_websocket_client;
+        manual_reset_event<void> m_reconnecting;
+        manual_reset_event<void> m_reconnected;
+    };
 }
 
 TEST(client_stream_state, queues_writes_until_attached_and_sends_them_in_order)
@@ -332,4 +385,130 @@ TEST(client_stream, writes_after_the_connection_was_lost_fail)
     ASSERT_EQ(1u, messages.wait_for(1).size());
 
     stop(connection);
+}
+
+TEST(client_stream, a_restartable_send_is_sent_again_after_reconnecting)
+{
+    wire messages;
+    auto websocket_client = create_test_websocket_client(messages.send_function());
+    auto connection = create_connection(websocket_client, one_immediate_retry());
+    network link(connection, websocket_client);
+    start(connection, websocket_client);
+
+    auto frames = client_stream::create();
+    ASSERT_EQ("", send_restartable_and_wait(connection, std::vector<signalr::value>{ value("camera") }, { frames }));
+    frames->write(value("before"));
+    messages.wait_for(2);
+
+    link.lose();
+    outcomes during;
+    frames->write(value("during"), during.next());
+    ASSERT_EQ((std::vector<std::string>{ "the connection of this stream was lost" }), during.wait_for(1));
+
+    link.reconnect();
+    outcomes after;
+    frames->write(value("after"), after.next());
+    ASSERT_EQ((std::vector<std::string>{ "" }), after.wait_for(1));
+    ASSERT_EQ((std::vector<std::string>{
+        "{\"arguments\":[\"camera\"],\"streamIds\":[\"1\"],\"target\":\"Upload\",\"type\":1}\x1e",
+        "{\"invocationId\":\"1\",\"item\":\"before\",\"type\":2}\x1e",
+        "{\"arguments\":[\"camera\"],\"streamIds\":[\"2\"],\"target\":\"Upload\",\"type\":1}\x1e",
+        "{\"invocationId\":\"2\",\"item\":\"after\",\"type\":2}\x1e" }), messages.wait_for(4));
+    ASSERT_FALSE(frames->is_completed());
+
+    stop(connection);
+    outcomes stopped;
+    frames->write(value("stopped"), stopped.next());
+    ASSERT_EQ((std::vector<std::string>{ "the connection of this stream was stopped" }), stopped.wait_for(1));
+    ASSERT_TRUE(frames->is_completed());
+}
+
+TEST(client_stream, a_completed_stream_completes_again_after_reconnecting)
+{
+    wire messages;
+    auto websocket_client = create_test_websocket_client(messages.send_function());
+    auto connection = create_connection(websocket_client, one_immediate_retry());
+    network link(connection, websocket_client);
+    start(connection, websocket_client);
+
+    auto done = client_stream::create();
+    auto open = client_stream::create();
+    ASSERT_EQ("", send_restartable_and_wait(connection, std::vector<signalr::value>(), { done, open }));
+    done->complete("camera failed");
+    messages.wait_for(2);
+
+    link.lose();
+    link.reconnect();
+    auto sent = messages.wait_for(4);
+    ASSERT_EQ((std::vector<std::string>{
+        "{\"arguments\":[],\"streamIds\":[\"3\",\"4\"],\"target\":\"Upload\",\"type\":1}\x1e",
+        "{\"error\":\"camera failed\",\"invocationId\":\"3\",\"type\":3}\x1e" }),
+        std::vector<std::string>(sent.begin() + 2, sent.end()));
+
+    stop(connection);
+}
+
+TEST(client_stream, an_invocation_whose_streams_all_completed_is_not_restarted)
+{
+    wire messages;
+    auto websocket_client = create_test_websocket_client(messages.send_function());
+    auto connection = create_connection(websocket_client, one_immediate_retry());
+    network link(connection, websocket_client);
+    start(connection, websocket_client);
+
+    auto stream = client_stream::create();
+    ASSERT_EQ("", send_restartable_and_wait(connection, std::vector<signalr::value>(), { stream }));
+    stream->complete();
+
+    link.lose();
+    link.reconnect();
+    ASSERT_EQ("", send_and_wait(connection, "Marker", {}));
+    auto sent = messages.wait_for(3);
+    ASSERT_EQ(3u, sent.size());
+    ASSERT_EQ("{\"arguments\":[],\"target\":\"Marker\",\"type\":1}\x1e", sent[2]);
+
+    stop(connection);
+}
+
+TEST(client_stream, a_plain_send_is_not_restarted)
+{
+    wire messages;
+    auto websocket_client = create_test_websocket_client(messages.send_function());
+    auto connection = create_connection(websocket_client, one_immediate_retry());
+    network link(connection, websocket_client);
+    start(connection, websocket_client);
+
+    auto stream = client_stream::create();
+    ASSERT_EQ("", send_and_wait(connection, "Upload", { stream }));
+
+    link.lose();
+    link.reconnect();
+    outcomes results;
+    stream->write(value("after"), results.next());
+    ASSERT_EQ((std::vector<std::string>{ "the connection of this stream was lost" }), results.wait_for(1));
+    ASSERT_EQ("", send_and_wait(connection, "Marker", {}));
+    auto sent = messages.wait_for(2);
+    ASSERT_EQ(2u, sent.size());
+    ASSERT_EQ("{\"arguments\":[],\"target\":\"Marker\",\"type\":1}\x1e", sent[1]);
+
+    stop(connection);
+}
+
+TEST(client_stream, without_automatic_reconnect_a_lost_connection_ends_restartable_streams)
+{
+    auto websocket_client = create_test_websocket_client();
+    auto connection = create_connection(websocket_client);
+    auto disconnected = manual_reset_event<void>();
+    connection.set_disconnected([&disconnected](std::exception_ptr) { disconnected.set(); });
+    start(connection, websocket_client);
+
+    auto stream = client_stream::create();
+    ASSERT_EQ("", send_restartable_and_wait(connection, std::vector<signalr::value>(), { stream }));
+
+    websocket_client->receive_message(std::make_exception_ptr(signalr_exception("network down")));
+    disconnected.get();
+    ASSERT_TRUE(stream->is_completed());
+    outcomes results;
+    stream->write(value("after"), results.next());
+    ASSERT_EQ((std::vector<std::string>{ "the connection of this stream was stopped" }), results.wait_for(1));
 }

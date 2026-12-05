@@ -52,27 +52,36 @@ std::vector<std::string> wire::wait_for(size_t count)
     return m_messages;
 }
 
-hub_connection create_connection(std::shared_ptr<test_websocket_client> websocket_client)
+hub_connection create_connection(std::shared_ptr<test_websocket_client> websocket_client, std::shared_ptr<reconnect_policy> reconnect_policy)
 {
     websocket_client->ordered_sends = true;
-    return hub_connection_builder::create(create_uri())
+    auto builder = hub_connection_builder::create(create_uri())
         .with_logging(std::make_shared<memory_log_writer>(), trace_level::verbose)
         .with_http_client_factory(create_test_http_client())
         .with_websocket_factory([websocket_client](const signalr_client_config& config)
             {
                 websocket_client->set_config(config);
                 return websocket_client;
-            })
-        .build();
+            });
+    if (reconnect_policy)
+    {
+        builder.with_automatic_reconnect(std::move(reconnect_policy));
+    }
+    return builder.build();
+}
+
+void answer_handshake(test_websocket_client& websocket_client)
+{
+    ASSERT_FALSE(websocket_client.receive_loop_started.wait(5000));
+    ASSERT_FALSE(websocket_client.handshake_sent.wait(5000));
+    websocket_client.receive_message("{ }\x1e");
 }
 
 void start(hub_connection& connection, const std::shared_ptr<test_websocket_client>& websocket_client)
 {
     auto started = manual_reset_event<void>();
     connection.start([&started](std::exception_ptr exception) { started.set(exception); });
-    ASSERT_FALSE(websocket_client->receive_loop_started.wait(5000));
-    ASSERT_FALSE(websocket_client->handshake_sent.wait(5000));
-    websocket_client->receive_message("{ }\x1e");
+    answer_handshake(*websocket_client);
     started.get();
 }
 
