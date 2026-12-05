@@ -123,6 +123,26 @@ registered with `on()` keep working after reconnecting. `stop()` ends the retryi
 until it has. The connection does not retry after `stop()`, after a failed `start()`, or when the server closes
 it without allowing a reconnect (as `Context.Abort()` does in a hub).
 
+### Streaming to the server
+
+A `client_stream` feeds a hub method parameter of type `IAsyncEnumerable<T>` or `ChannelReader<T>`. Pass
+streams after the regular arguments, then write items and complete the stream:
+
+```cpp
+// public async Task<string> Upload(string name, IAsyncEnumerable<string> lines)
+auto lines = signalr::client_stream::create();
+connection.invoke("Upload", { "log.txt" }, { lines }, [](const signalr::value& result, std::exception_ptr error) { });
+
+lines->write("first line");
+lines->write("second line");
+lines->complete();              // or complete("reason"): the hub method's enumeration throws
+```
+
+`send()` takes streams the same way. Items written before the invocation goes out are queued and sent after it,
+in order; `write()` and `complete()` take an optional callback that reports whether the item was sent. A stream
+belongs to one invocation and ends with it: writes fail once the invocation completed, or once its connection
+was lost (a stream does not survive reconnecting). Streaming from the server to the client is not supported.
+
 ### Threads
 
 All I/O runs on one internal thread. Callbacks (`on` handlers, `invoke`/`send`/`start`/`stop` completions, the

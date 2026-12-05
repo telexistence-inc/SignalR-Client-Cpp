@@ -13,6 +13,7 @@
 #include "signalr_client_config.h"
 #include "signalr_value.h"
 #include "reconnect_policy.h"
+#include "client_stream.h"
 
 namespace signalr
 {
@@ -57,6 +58,16 @@ namespace signalr
         SIGNALRCLIENT_API void invoke(const std::string& method_name, const std::vector<signalr::value>& arguments = std::vector<signalr::value>(), std::function<void(const signalr::value&, std::exception_ptr)> callback = [](const signalr::value&, std::exception_ptr) {}) noexcept;
 
         SIGNALRCLIENT_API void send(const std::string& method_name, const std::vector<signalr::value>& arguments = std::vector<signalr::value>(), std::function<void(std::exception_ptr)> callback = [](std::exception_ptr) {}) noexcept;
+
+        // Client-to-server streaming: each stream fills one IAsyncEnumerable<T> or ChannelReader<T> parameter of
+        // the hub method, after the regular arguments. See client_stream.
+        SIGNALRCLIENT_API void invoke(const std::string& method_name, const std::vector<signalr::value>& arguments,
+            const std::vector<std::shared_ptr<client_stream>>& streams,
+            std::function<void(const signalr::value&, std::exception_ptr)> callback = [](const signalr::value&, std::exception_ptr) {}) noexcept;
+
+        SIGNALRCLIENT_API void send(const std::string& method_name, const std::vector<signalr::value>& arguments,
+            const std::vector<std::shared_ptr<client_stream>>& streams,
+            std::function<void(std::exception_ptr)> callback = [](std::exception_ptr) {}) noexcept;
 
     private:
         friend class hub_connection_builder;

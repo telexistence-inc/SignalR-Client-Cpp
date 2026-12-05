@@ -42,6 +42,8 @@ public:
     cancellation_token_source handshake_sent;
     int receive_count;
     bool ignore_pings;
+    // Runs sends one at a time in call order, like the built-in client. Otherwise they run concurrently.
+    bool ordered_sends;
 
 private:
     std::shared_ptr<std::function<void(const std::string&, std::function<void(std::exception_ptr)>)>> m_connect_function;
@@ -59,6 +61,14 @@ private:
     manual_reset_event<void> m_receive_waiting;
     cancellation_token_source m_receive_loop_not_running;
     std::shared_ptr<scheduler> m_scheduler;
+
+    struct send_queue
+    {
+        std::mutex lock;
+        std::queue<std::function<void()>> pending;
+        bool draining = false;
+    };
+    std::shared_ptr<send_queue> m_send_queue;
 };
 
 std::shared_ptr<test_websocket_client> create_test_websocket_client(

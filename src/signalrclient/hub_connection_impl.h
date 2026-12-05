@@ -14,6 +14,8 @@
 #include "cancellation_token_source.h"
 #include "connection_impl.h"
 #include "reconnector.h"
+#include "client_stream_state.h"
+#include "signalrclient/client_stream.h"
 #include "signalrclient/reconnect_policy.h"
 
 namespace signalr
@@ -40,6 +42,10 @@ namespace signalr
 
         void invoke(const std::string& method_name, const std::vector<signalr::value>& arguments, std::function<void(const signalr::value&, std::exception_ptr)> callback) noexcept;
         void send(const std::string& method_name, const std::vector<signalr::value>& arguments, std::function<void(std::exception_ptr)> callback) noexcept;
+        void invoke(const std::string& method_name, const std::vector<signalr::value>& arguments, const std::vector<std::shared_ptr<client_stream>>& streams,
+            std::function<void(const signalr::value&, std::exception_ptr)> callback) noexcept;
+        void send(const std::string& method_name, const std::vector<signalr::value>& arguments, const std::vector<std::shared_ptr<client_stream>>& streams,
+            std::function<void(std::exception_ptr)> callback) noexcept;
 
         void start(std::function<void(std::exception_ptr)> callback) noexcept;
         void stop(std::function<void(std::exception_ptr)> callback, bool is_dtor = false) noexcept;
@@ -69,6 +75,10 @@ namespace signalr
         signalr_client_config m_signalr_client_config;
         std::unique_ptr<hub_protocol> m_protocol;
         std::string m_cached_ping;
+
+        // Counts start attempts; a stream only sends on the connection its invocation went out on.
+        std::atomic<uint64_t> m_connection_generation;
+        std::atomic<uint64_t> m_next_stream_id;
 
         std::atomic<int64_t> m_nextActivationServerTimeout;
         std::atomic<int64_t> m_nextActivationSendPing;
@@ -106,8 +116,13 @@ namespace signalr
 
         void process_message(std::string&& message);
 
-        void invoke_hub_method(const std::string& method_name, const std::vector<signalr::value>& arguments, const std::string& callback_id,
+        void invoke_hub_method(const std::string& method_name, const std::vector<signalr::value>& arguments,
+            const std::vector<std::shared_ptr<client_stream_state>>& streams, const std::string& callback_id,
             std::function<void()> set_completion, std::function<void(const std::exception_ptr)> set_exception) noexcept;
+        bool bind_streams(const std::vector<std::shared_ptr<client_stream_state>>& streams, std::vector<std::string>& stream_ids);
+        void send_stream_message(uint64_t connection_generation, const hub_message& message, std::function<void(std::exception_ptr)> callback);
+        static std::vector<std::shared_ptr<client_stream_state>> states_of(const std::vector<std::shared_ptr<client_stream>>& streams);
+        static void fail_streams(const std::vector<std::shared_ptr<client_stream_state>>& streams, std::exception_ptr error);
         bool invoke_callback(completion_message* completion);
 
         void reset_send_ping();

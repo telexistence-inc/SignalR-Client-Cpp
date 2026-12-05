@@ -42,6 +42,18 @@ std::vector<std::pair<std::string, std::shared_ptr<hub_message>>> protocol_test_
     { "{\"arguments\":[[1,5]],\"target\":\"Target\",\"type\":1}\x1e",
     std::shared_ptr<hub_message>(new invocation_message("", "Target", std::vector<value>{ value(std::vector<value>{value(1.f), value(5.f)}) })) },
 
+    // invocation message with client-to-server streams
+    { "{\"arguments\":[],\"invocationId\":\"123\",\"streamIds\":[\"1\",\"2\"],\"target\":\"Target\",\"type\":1}\x1e",
+    std::shared_ptr<hub_message>(new invocation_message("123", "Target", std::vector<value>{}, std::vector<std::string>{ "1", "2" })) },
+
+    // stream item message with string item
+    { "{\"invocationId\":\"1\",\"item\":\"Foo\",\"type\":2}\x1e",
+    std::shared_ptr<hub_message>(new stream_item_message("1", value("Foo"))) },
+
+    // stream item message with number item
+    { "{\"invocationId\":\"1\",\"item\":42,\"type\":2}\x1e",
+    std::shared_ptr<hub_message>(new stream_item_message("1", value(42.f))) },
+
     // ping message
     { "{\"type\":6}\x1e",
     std::shared_ptr<hub_message>(new ping_message()) },
@@ -171,6 +183,13 @@ std::vector<std::pair<std::string, std::string>> invalid_messages
     { "{\"type\":1,\"target\":\"send\",\"arguments\":[],\"invocationId\":42}\x1e", "Expected 'invocationId' to be of type 'string'" },
     { "{\"type\":1,\"target\":\"send\",\"arguments\":42,\"invocationId\":\"42\"}\x1e", "Expected 'arguments' to be of type 'array'" },
     { "{\"type\":1,\"target\":true,\"arguments\":[],\"invocationId\":\"42\"}\x1e", "Expected 'target' to be of type 'string'" },
+
+    { "{\"type\":1,\"target\":\"send\",\"arguments\":[],\"streamIds\":\"1\"}\x1e", "Expected 'streamIds' to be of type 'array'" },
+    { "{\"type\":1,\"target\":\"send\",\"arguments\":[],\"streamIds\":[1]}\x1e", "Expected 'streamIds' to contain strings" },
+
+    { "{\"type\":2}\x1e", "Field 'invocationId' not found for 'stream_item' message" },
+    { "{\"type\":2,\"invocationId\":1,\"item\":1}\x1e", "Expected 'invocationId' to be of type 'string'" },
+    { "{\"type\":2,\"invocationId\":\"1\"}\x1e", "Field 'item' not found for 'stream_item' message" },
 
     { "{\"type\":3}\x1e", "Field 'invocationId' not found for 'completion' message" },
     { "{\"type\":3,\"invocationId\":42}\x1e", "Expected 'invocationId' to be of type 'string'" },

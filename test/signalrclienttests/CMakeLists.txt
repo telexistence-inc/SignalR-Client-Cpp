@@ -13,6 +13,7 @@ set (SOURCES
   negotiate_tests.cpp
   reconnect_policy_tests.cpp
   reconnect_tests.cpp
+  client_stream_tests.cpp
   signalrclienttests.cpp
   stdafx.cpp
   test_http_client.cpp
@@ -60,6 +61,7 @@ list (APPEND SOURCES
   ../../src/signalrclient/negotiate.cpp
   ../../src/signalrclient/reconnect_policy.cpp
   ../../src/signalrclient/reconnector.cpp
+  ../../src/signalrclient/client_stream_state.cpp
   ../../src/signalrclient/signalr_client_config.cpp
   ../../src/signalrclient/signalr_value.cpp
   ../../src/signalrclient/signalr_default_scheduler.cpp

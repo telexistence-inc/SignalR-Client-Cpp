@@ -28,8 +28,24 @@ namespace signalr
             }
             object["target"] = invocation->target;
             object["arguments"] = createJson(invocation->arguments);
-            // TODO: streamIds
+            if (!invocation->stream_ids.empty())
+            {
+                Json::Value stream_ids(Json::ValueType::arrayValue);
+                for (const auto& stream_id : invocation->stream_ids)
+                {
+                    stream_ids.append(stream_id);
+                }
+                object["streamIds"] = stream_ids;
+            }
 
+            break;
+        }
+        case message_type::stream_item:
+        {
+            auto stream_item = static_cast<stream_item_message const*>(hub_message);
+            object["type"] = static_cast<int>(stream_item->message_type);
+            object["invocationId"] = stream_item->invocation_id;
+            object["item"] = createJson(stream_item->item);
             break;
         }
         case message_type::completion:
@@ -168,9 +184,49 @@ namespace signalr
                 invocation_id = found->second.as_string();
             }
 
-            hub_message = std::unique_ptr<signalr::hub_message>(new invocation_message(invocation_id,
-                obj.find("target")->second.as_string(), obj.find("arguments")->second.as_array()));
+            std::vector<std::string> stream_ids;
+            found = obj.find("streamIds");
+            if (found != obj.end())
+            {
+                if (!found->second.is_array())
+                {
+                    throw signalr_exception("Expected 'streamIds' to be of type 'array'");
+                }
+                for (const auto& stream_id : found->second.as_array())
+                {
+                    if (!stream_id.is_string())
+                    {
+                        throw signalr_exception("Expected 'streamIds' to contain strings");
+                    }
+                    stream_ids.push_back(stream_id.as_string());
+                }
+            }
 
+            hub_message = std::unique_ptr<signalr::hub_message>(new invocation_message(invocation_id,
+                obj.find("target")->second.as_string(), obj.find("arguments")->second.as_array(), stream_ids));
+
+            break;
+        }
+        case message_type::stream_item:
+        {
+            found = obj.find("invocationId");
+            if (found == obj.end())
+            {
+                throw signalr_exception("Field 'invocationId' not found for 'stream_item' message");
+            }
+            if (!found->second.is_string())
+            {
+                throw signalr_exception("Expected 'invocationId' to be of type 'string'");
+            }
+            const auto& invocation_id = found->second.as_string();
+
+            found = obj.find("item");
+            if (found == obj.end())
+            {
+                throw signalr_exception("Field 'item' not found for 'stream_item' message");
+            }
+
+            hub_message = std::unique_ptr<signalr::hub_message>(new stream_item_message(invocation_id, found->second));
             break;
         }
         case message_type::completion:
