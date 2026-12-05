@@ -1,6 +1,5 @@
-// Licensed to the .NET Foundation under one or more agreements.
-// The .NET Foundation licenses this file to you under the MIT license.
-// See the LICENSE file in the project root for more information.
+// Copyright (c) Telexistence Inc.
+// Licensed under the MIT license. See LICENSE.txt in the project root for more information.
 
 #include "stdafx.h"
 #include "beast/url_target.h"
