@@ -1,19 +1,44 @@
-> [!WARNING]
-> This project is in alpha mode and not recommended for production use. Use at your own risk.
+# SignalR C++ Client (Telexistence fork)
 
-# ASP.NET Core SignalR C++ Client
-
-A C++17 client for [ASP.NET Core SignalR](https://learn.microsoft.com/aspnet/core/signalr/introduction) hubs.
-This is Telexistence's fork of [aspnet/SignalR-Client-Cpp](https://github.com/aspnet/SignalR-Client-Cpp). Unlike
-upstream, it connects out of the box: it has built-in HTTP and WebSocket clients on
-[Boost.Beast](https://www.boost.org/libs/beast) (TLS through OpenSSL), instead of cpprestsdk.
+A C++17 client for [ASP.NET Core SignalR](https://learn.microsoft.com/aspnet/core/signalr/introduction) hubs
+that connects out of the box, with automatic reconnect and client-to-server streaming:
 
 ```cpp
-auto connection = signalr::hub_connection_builder::create("https://example.com/hub").build();
+auto connection = signalr::hub_connection_builder::create("https://example.com/hub")
+    .with_automatic_reconnect()
+    .build();
 ```
 
 That is all a consumer needs: JSON hub protocol over WebSockets, negotiation included. MessagePack is
 available with `with_messagepack_hub_protocol()` when the library is built with `-DUSE_MSGPACK=ON`.
+
+## Origin
+
+This is Telexistence's fork of Microsoft's [aspnet/SignalR-Client-Cpp](https://github.com/aspnet/SignalR-Client-Cpp),
+branched from upstream `main` at [`2093602`](https://github.com/aspnet/SignalR-Client-Cpp/commit/2093602099434bb3ed08109cc14f5f94bac5b410)
+(after its last release, `v0.1.0-alpha4`). Upstream ships no working WebSocket client, so every consumer had to
+write one. The fork changes this:
+
+- **Built-in transports:** HTTP (negotiate) and WebSocket clients on [Boost.Beast](https://www.boost.org/libs/beast),
+  with TLS through OpenSSL. They replace cpprestsdk, which is removed together with its API in
+  `signalr_client_config`. Custom clients still plug in through `with_http_client_factory()` and
+  `with_websocket_factory()`.
+- **Automatic reconnect:** `with_automatic_reconnect()` with fixed delays, exponential backoff or a custom
+  `reconnect_policy`, the `reconnecting` state with its callbacks, and the server's close message
+  (`allowReconnect`).
+- **Client-to-server streaming:** `client_stream` for hub method parameters of type `IAsyncEnumerable<T>` and
+  `ChannelReader<T>`, in JSON and MessagePack.
+- **Packaging as a system library:** a versioned `libmicrosoft-signalr.so.1`, a CMake package that
+  `find_package()` finds, public feature defines, and msgpack 3 support for Ubuntu 22.04.
+- **Tests and CI:** tests of the built-in clients, end-to-end tests against an ASP.NET Core hub, and GitHub
+  Actions on Ubuntu 22.04 and 26.04.
+
+The fork is versioned on its own, from `0.2.0`, and its API and ABI differ from upstream's (hence SOVERSION 1).
+It is not affiliated with or endorsed by Microsoft or the .NET Foundation. The library and CMake package keep
+upstream's `microsoft-signalr` name so that existing consumers build unchanged.
+
+Limits, as in upstream: WebSockets is the only transport (no Server-Sent Events or long polling), and streaming
+from the server to the client is not supported.
 
 ## Build
 
@@ -161,3 +186,8 @@ dotnet run --project test/e2e/server --urls http://127.0.0.1:5000 &
 docker run --rm --network host -e SIGNALR_TEST_URL=http://127.0.0.1:5000/testhub \
   -v "$PWD":/src -w /src ubuntu:26.04 eng/ci/build-and-test.sh --install-deps
 ```
+
+## License
+
+MIT, see [LICENSE.txt](LICENSE.txt): upstream's code is © .NET Foundation and Contributors, the fork's additions
+are © Telexistence Inc. Third-party notices are in [third-party-notices.txt](third-party-notices.txt).
