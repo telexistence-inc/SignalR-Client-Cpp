@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Ubuntu ${{ matrix.ubuntu }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22.04: Boost 1.74 and msgpack 3, the oldest supported; 26.04: the newest Boost and CMake.
+        ubuntu: ["22.04", "26.04"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Start the end-to-end test server
+        run: |
+          dotnet build test/e2e/server -c Release
+          nohup dotnet run --no-build --project test/e2e/server -c Release --urls http://127.0.0.1:5000 > server.log 2>&1 &
+          for _ in $(seq 60); do
+            curl -sf http://127.0.0.1:5000/health && exit 0
+            sleep 1
+          done
+          cat server.log
+          exit 1
+
+      - name: Build and test
+        run: |
+          docker run --rm --network host \
+            -e SIGNALR_TEST_URL=http://127.0.0.1:5000/testhub \
+            -v "${GITHUB_WORKSPACE}:/src" -w /src \
+            "ubuntu:${{ matrix.ubuntu }}" eng/ci/build-and-test.sh --install-deps
+
+      - name: Test server log
+        if: failure()
+        run: cat server.log

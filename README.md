@@ -3,129 +3,115 @@
 
 # ASP.NET Core SignalR C++ Client
 
-This project is part of ASP.NET Core. You can find samples, documentation and getting started instructions for ASP.NET Core at https://github.com/aspnet/AspNetCore.
-
-Use https://github.com/dotnet/aspnetcore/issues for issues with this project.
-
-## Install this library
-
-> [!WARNING]
-> Websockets are currently disabled which means the client will fail to connect to a SignalR server.
-> Workaround by providing a custom websocket client implementation and using it via `builder.with_websocket_factory(...)`.
-> A new websocket implementation will be provided in-box in a future commit.
-
-There are multiple ways to build this library
-
-* **Currently missing due to websocket issues.** ~~Use [vcpkg](https://github.com/microsoft/vcpkg) and install the library with `vcpkg install microsoft-signalr`~~
-* Build from [command line](#command-line-build)
-* Build in Visual Studio (must have the "Desktop Development with C++" workload) by selecting the "Open a local folder" option and selecting the repository root folder
-
-## Command line build
-
-Below are instructions to build on different OS's. You can also use the following options to customize the build:
-
-| Command line | Description | Default value |
-| --- | --- | --- |
-| -DBUILD_SAMPLES | Build the included sample project | false |
-| -DBUILD_TESTING | Builds the test project | true |
-| -DUSE_CPPRESTSDK | Includes the CppRestSDK (default http stack) (requires cpprestsdk to be installed) | false |
-| -DUSE_MSGPACK | Adds an option to use the MessagePack Hub Protocol (requires msgpack to be installed, e.g. `vcpkg install msgpack:x64-windows`) | false |
-| -DWERROR | Enables warnings as errors | true |
-| -DWALL | Enables all warnings | true |
-| -DINJECT_HEADER_AFTER_STDAFX=`<header path>` | Adds the provided header to the library compilation in stdafx.cpp, intended to allow "new" and "delete" to be replaced. | `<none>` |
-
-This repo assumes [vcpkg](https://github.com/microsoft/vcpkg) is already installed on the
-machine (for example, via the Visual Studio installer on Windows, or the agent image on
-macOS/Linux) and that the `VCPKG_ROOT` environment variable points at it. CMake
-automatically picks up the vcpkg toolchain from `VCPKG_ROOT`.
-
-### Build on Windows ###
-
-```powershell
-PS> git submodule update --init
-PS> & "$env:VCPKG_ROOT\vcpkg.exe" install cpprestsdk:x64-windows jsoncpp:x64-windows
-PS> mkdir build.release
-PS> cd build.release
-PS> cmake .. -A x64 -DCMAKE_BUILD_TYPE=Release -DUSE_CPPRESTSDK=true
-PS> cmake --build . --config Release
-```
-Output will be in `build.release\bin\Release\`
-
-### Build on Mac ###
-```bash
-$ git submodule update --init
-$ brew install gcc6
-$ "$VCPKG_ROOT/vcpkg" install cpprestsdk jsoncpp
-$ mkdir build.release
-$ cd build.release
-$ cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_CPPRESTSDK=true
-$ cmake --build . --config Release
-```
-Output will be in `build.release/bin/`
-
-### Build on Linux ###
-
-```bash
-$ git submodule update --init
-$ "$VCPKG_ROOT/vcpkg" install cpprestsdk boost-system boost-chrono boost-thread jsoncpp
-$ mkdir build.release
-$ cd build.release
-$ cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_CPPRESTSDK=true
-$ cmake --build . --config Release
-```
-Output will be in `build.release/bin/`
-
-## Example usage
+A C++17 client for [ASP.NET Core SignalR](https://learn.microsoft.com/aspnet/core/signalr/introduction) hubs.
+This is Telexistence's fork of [aspnet/SignalR-Client-Cpp](https://github.com/aspnet/SignalR-Client-Cpp). Unlike
+upstream, it connects out of the box: it has built-in HTTP and WebSocket clients on
+[Boost.Beast](https://www.boost.org/libs/beast) (TLS through OpenSSL), instead of cpprestsdk.
 
 ```cpp
-#include <iostream>
-#include <future>
-#include "signalrclient/hub_connection.h"
-#include "signalrclient/hub_connection_builder.h"
-#include "signalrclient/signalr_value.h"
-
-std::promise<void> start_task;
-signalr::hub_connection connection = signalr::hub_connection_builder::create("http://localhost:5000/hub")
-    //.with_messagepack_hub_protocol()
-    //.with_websocket_factory(...)
-    //.with_http_client_factory(...)
-    .build();
-
-connection.on("Echo", [](const std::vector<signalr::value>& m)
-{
-    std::cout << m[0].as_string() << std::endl;
-});
-
-connection.start([&start_task](std::exception_ptr exception) {
-    start_task.set_value();
-});
-
-start_task.get_future().get();
-
-std::promise<void> send_task;
-std::vector<signalr::value> args { "Hello world" };
-connection.invoke("Echo", args, [&send_task](const signalr::value& value, std::exception_ptr exception) {
-    send_task.set_value();
-});
-
-send_task.get_future().get();
-
-std::promise<void> stop_task;
-connection.stop([&stop_task](std::exception_ptr exception) {
-    stop_task.set_value();
-});
-
-stop_task.get_future().get();
+auto connection = signalr::hub_connection_builder::create("https://example.com/hub").build();
 ```
 
-### Example CMake file
+That is all a consumer needs: JSON hub protocol over WebSockets, negotiation included. MessagePack is
+available with `with_messagepack_hub_protocol()` when the library is built with `-DUSE_MSGPACK=ON`.
 
+## Build
+
+Linux is what this fork builds and tests (Ubuntu 22.04 and 26.04 in CI). Install the dependencies,
+then build with CMake:
+
+```bash
+sudo apt-get install build-essential cmake ninja-build libboost-dev libssl-dev libjsoncpp-dev \
+  libmsgpack-cxx-dev   # Ubuntu 22.04: libmsgpack-dev
+git submodule update --init
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DUSE_MSGPACK=ON -DJSONCPP_LIB=jsoncpp_lib
+cmake --build build
+sudo cmake --install build
 ```
-cmake_minimum_required (VERSION 3.5)
-project (signalrclient-sample)
 
+The library ends up as `libmicrosoft-signalr.so.1`. Boost and OpenSSL are private dependencies: a
+consumer only needs the headers, the library and jsoncpp.
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `-DUSE_BEAST` | Built-in HTTP and WebSocket clients (needs Boost 1.74+ and OpenSSL). Without them, `build()` requires `with_http_client_factory()` and `with_websocket_factory()`. | `ON` |
+| `-DUSE_MSGPACK` | MessagePack hub protocol (needs msgpack-cxx, or msgpack 3 on Ubuntu 22.04) | `OFF` |
+| `-DJSONCPP_LIB` | jsoncpp's CMake target: `jsoncpp_lib` for the shared library (Ubuntu), `jsoncpp_static` for a static one | `jsoncpp_static` (`jsoncpp_lib` on Windows) |
+| `-DBUILD_TESTING` | Unit tests and end-to-end tests | `ON` |
+| `-DBUILD_SAMPLES` | The sample in `samples/HubConnectionSample` | `OFF` |
+| `-DWERROR` / `-DWALL` | Warnings as errors / all warnings | `ON` |
+| `-DINJECT_HEADER_AFTER_STDAFX=<header>` | Adds a header after `stdafx.h`, e.g. to replace `new` and `delete` | none |
+
+Other platforms may work through [vcpkg](https://github.com/microsoft/vcpkg) (`vcpkg.json` lists the
+dependencies), but are not tested.
+
+## Use
+
+```cmake
 find_package(microsoft-signalr REQUIRED)
-link_libraries(microsoft-signalr::microsoft-signalr)
+target_link_libraries(my_target PRIVATE microsoft-signalr::microsoft-signalr)
+```
 
-add_executable (sample sample.cpp)
+```cpp
+#include <future>
+#include <iostream>
+#include "signalrclient/hub_connection_builder.h"
+
+int main()
+{
+    auto connection = signalr::hub_connection_builder::create("http://localhost:5000/hub").build();
+
+    connection.on("Echoed", [](const std::vector<signalr::value>& arguments)
+    {
+        std::cout << arguments[0].as_string() << std::endl;
+    });
+
+    std::promise<void> started;
+    connection.start([&started](std::exception_ptr exception)
+    {
+        if (exception) { started.set_exception(exception); } else { started.set_value(); }
+    });
+    started.get_future().get();
+
+    std::promise<signalr::value> result;
+    connection.invoke("Echo", { "Hello world" }, [&result](const signalr::value& value, std::exception_ptr exception)
+    {
+        if (exception) { result.set_exception(exception); } else { result.set_value(value); }
+    });
+    std::cout << result.get_future().get().as_string() << std::endl;
+
+    std::promise<void> stopped;
+    connection.stop([&stopped](std::exception_ptr) { stopped.set_value(); });
+    stopped.get_future().get();
+}
+```
+
+### Configuration
+
+`signalr_client_config` goes to `connection.set_client_config(config)` before `start()`:
+
+- `get_http_headers()` / `set_http_headers()`: sent with the negotiate request and the WebSocket upgrade, e.g.
+  `Authorization`.
+- `set_tls_verify_peer(false)` turns off certificate verification (for development servers only).
+  `set_tls_ca_file(path)` adds a PEM file of trusted CAs to the system store, e.g. an internal CA.
+- `set_handshake_timeout()`, `set_server_timeout()`, `set_keepalive_interval()`: as in the other SignalR clients.
+- `set_scheduler()`: where callbacks run, see below.
+
+### Threads
+
+All I/O runs on one internal thread. Callbacks (`on` handlers, `invoke`/`send`/`start`/`stop` completions, the
+disconnected callback) never run on it: they run on the connection's scheduler, by default a pool of five worker
+threads. Don't block a callback for long, though; while it blocks, it holds a worker thread, and messages of a
+connection are processed one after the other.
+
+## Test
+
+`signalrclienttests` holds the unit tests, including tests of the Beast clients against an in-process server.
+`signalrclient_e2e_tests` runs against the ASP.NET Core hub in `test/e2e/server` and skips unless
+`SIGNALR_TEST_URL` points at it. `eng/ci/build-and-test.sh` builds and runs both, as CI does:
+
+```bash
+dotnet run --project test/e2e/server --urls http://127.0.0.1:5000 &
+docker run --rm --network host -e SIGNALR_TEST_URL=http://127.0.0.1:5000/testhub \
+  -v "$PWD":/src -w /src ubuntu:26.04 eng/ci/build-and-test.sh --install-deps
 ```

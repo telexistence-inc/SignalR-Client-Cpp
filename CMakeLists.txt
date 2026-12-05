@@ -4,24 +4,29 @@ if(DEFINED ENV{VCPKG_ROOT} AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
   set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
 endif()
 
-project (microsoft-signalr)
+# Prefer Boost's own BoostConfig.cmake over CMake's deprecated FindBoost module.
+if(POLICY CMP0167)
+  cmake_policy(SET CMP0167 NEW)
+endif()
+
+project (microsoft-signalr VERSION 0.2.0 LANGUAGES CXX)
 
 include(CTest)
 
 set(WERROR true CACHE BOOL "Enable warnings as errors.")
 set(WALL true CACHE BOOL "Enable all warnings.")
 set(BUILD_SHARED_LIBS ON CACHE BOOL "Build shared libraries")
+option(USE_BEAST "Build the default HTTP and WebSocket clients on Boost.Beast (requires Boost and OpenSSL)" ON)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 if(NOT WIN32)
-  set(EXTRA_FLAGS "-std=c++11 -fPIC -DNO_SIGNALRCLIENT_EXPORTS")
+  set(EXTRA_FLAGS "-DNO_SIGNALRCLIENT_EXPORTS")
 else()
   set(EXTRA_FLAGS "-DSIGNALRCLIENT_EXPORTS")
-  # cpprestsdk hasn't updated to fix these warnings
-  string(APPEND EXTRA_FLAGS " -D_SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING")
-endif()
-
-if(USE_MSGPACK)
-  string(APPEND EXTRA_FLAGS " -DUSE_MSGPACK")
 endif()
 
 if(INJECT_HEADER_AFTER_STDAFX)
@@ -30,11 +35,6 @@ endif()
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${EXTRA_FLAGS}")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_LDFLAGS}")
-
-if(USE_CPPRESTSDK)
-  find_package(cpprestsdk REQUIRED)
-  set(CPPREST_LIB "cpprestsdk::cpprest")
-endif()
 
 find_package(jsoncpp REQUIRED)
 # jsoncpp has different target names depending on whether it
@@ -47,23 +47,24 @@ set(JSONCPP_LIB "jsoncpp_static" CACHE STRING "jsoncpp target name")
 endif()
 
 if(USE_MSGPACK)
-  find_package(msgpack-cxx CONFIG REQUIRED)
-  set(MSGPACK_LIB "msgpack-cxx")
+  # msgpack-cxx 4+; Ubuntu 22.04 only has msgpack 3, whose C++ headers are the msgpackc-cxx target.
+  find_package(msgpack-cxx CONFIG QUIET)
+  if(msgpack-cxx_FOUND)
+    set(MSGPACK_LIB "msgpack-cxx")
+  else()
+    find_package(msgpack CONFIG REQUIRED)
+    set(MSGPACK_LIB "msgpackc-cxx")
+  endif()
+endif()
+
+if(USE_BEAST)
+  # Beast and Asio are header-only; 1.74 is the oldest Boost the clients are tested with (Ubuntu 22.04).
+  find_package(Boost 1.74 REQUIRED)
+  find_package(OpenSSL 1.1.1 REQUIRED)
+  find_package(Threads REQUIRED)
 endif()
 
 include_directories (include)
-
-if(USE_CPPRESTSDK)
-  if(NOT WIN32)
-    if(APPLE)
-      file(GLOB OPENSSL_ROOT_DIR /usr/local/Cellar/openssl/*)
-      list(REVERSE OPENSSL_ROOT_DIR)
-    endif()
-
-    find_package(OpenSSL 1.0.0 REQUIRED)
-    find_package(Boost REQUIRED COMPONENTS system thread chrono)
-  endif()
-endif()
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)

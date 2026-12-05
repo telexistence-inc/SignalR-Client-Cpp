@@ -1,18 +1,12 @@
 {
   "name": "microsoft-signalr",
-  "version-string": "1.0",
+  "version-string": "0.2.0",
   "dependencies": [
+    "boost-beast",
     "jsoncpp",
-    "msgpack"
+    "msgpack",
+    "openssl"
   ],
-  "features": {
-    "cpprestsdk": {
-      "description": "Build with the cpprestsdk-based HTTP/WebSocket transport",
-      "dependencies": [
-        "cpprestsdk"
-      ]
-    }
-  },
   "overrides": [
     {
       "name": "openssl",

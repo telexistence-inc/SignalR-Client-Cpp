@@ -4,7 +4,7 @@
 
 #pragma once
 
-#ifdef NO_SIGNALRCLIENT_EXPORTS
+#if defined(NO_SIGNALRCLIENT_EXPORTS) || !defined(_WIN32)
 #define SIGNALRCLIENT_API
 #else
 #ifdef SIGNALRCLIENT_EXPORTS
