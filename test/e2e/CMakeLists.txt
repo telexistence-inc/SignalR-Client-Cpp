@@ -3,6 +3,7 @@
 add_executable(signalrclient_e2e_tests
   connection_tests.cpp
   reconnect_tests.cpp
+  server_stream_tests.cpp
   stream_tests.cpp
 )
 

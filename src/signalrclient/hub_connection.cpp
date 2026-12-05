@@ -5,6 +5,7 @@
 #include "stdafx.h"
 #include "signalrclient/hub_connection.h"
 #include "hub_connection_impl.h"
+#include "server_stream_state.h"
 #include "signalrclient/signalr_exception.h"
 #include "signalrclient/http_client.h"
 #include "signalrclient/websocket_client.h"
@@ -120,6 +121,26 @@ namespace signalr
         }
 
         m_pImpl->send(method_name, arguments, callback);
+    }
+
+    std::shared_ptr<server_stream> hub_connection::stream(const std::string& method_name, const std::vector<signalr::value>& arguments,
+        std::function<void(const signalr::value&)> on_item, std::function<void(std::exception_ptr)> on_complete) noexcept
+    {
+        return stream(method_name, arguments, std::vector<std::shared_ptr<client_stream>>(), std::move(on_item), std::move(on_complete));
+    }
+
+    std::shared_ptr<server_stream> hub_connection::stream(const std::string& method_name, const std::vector<signalr::value>& arguments,
+        const std::vector<std::shared_ptr<client_stream>>& streams, std::function<void(const signalr::value&)> on_item,
+        std::function<void(std::exception_ptr)> on_complete) noexcept
+    {
+        if (!m_pImpl)
+        {
+            auto state = std::make_shared<server_stream_state>(nullptr, std::move(on_complete));
+            state->finish(std::make_exception_ptr(signalr_exception("stream() cannot be called on destructed hub_connection instance")));
+            return std::shared_ptr<server_stream>(new server_stream(state));
+        }
+
+        return m_pImpl->stream(method_name, arguments, streams, std::move(on_item), std::move(on_complete));
     }
 
     connection_state hub_connection::get_connection_state() const

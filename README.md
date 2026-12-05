@@ -1,7 +1,7 @@
 # SignalR C++ Client (Telexistence fork)
 
 A C++17 client for [ASP.NET Core SignalR](https://learn.microsoft.com/aspnet/core/signalr/introduction) hubs
-that connects out of the box, with automatic reconnect and client-to-server streaming:
+that connects out of the box, with automatic reconnect and streaming in both directions:
 
 ```cpp
 auto connection = signalr::hub_connection_builder::create("https://example.com/hub")
@@ -26,8 +26,8 @@ write one. The fork changes this:
 - **Automatic reconnect:** `with_automatic_reconnect()` with fixed delays, exponential backoff or a custom
   `reconnect_policy`, the `reconnecting` state with its callbacks, and the server's close message
   (`allowReconnect`).
-- **Client-to-server streaming:** `client_stream` for hub method parameters of type `IAsyncEnumerable<T>` and
-  `ChannelReader<T>`, in JSON and MessagePack.
+- **Streaming:** `client_stream` for hub method parameters of type `IAsyncEnumerable<T>` and `ChannelReader<T>`,
+  and `hub_connection::stream()` for hub methods that return them, with cancellation; in JSON and MessagePack.
 - **Packaging as a system library:** a versioned `libmicrosoft-signalr.so.1`, a CMake package that
   `find_package()` finds, public feature defines, and msgpack 3 support for Ubuntu 22.04.
 - **Tests and CI:** tests of the built-in clients, end-to-end tests against an ASP.NET Core hub, and GitHub
@@ -37,8 +37,7 @@ The fork is versioned on its own, from `0.2.0`, and its API and ABI differ from 
 It is not affiliated with or endorsed by Microsoft or the .NET Foundation. The library and CMake package keep
 upstream's `microsoft-signalr` name so that existing consumers build unchanged.
 
-Limits, as in upstream: WebSockets is the only transport (no Server-Sent Events or long polling), and streaming
-from the server to the client is not supported.
+Limits, as in upstream: WebSockets is the only transport (no Server-Sent Events or long polling).
 
 ## Build
 
@@ -166,14 +165,36 @@ lines->complete();              // or complete("reason"): the hub method's enume
 `send()` takes streams the same way. Items written before the invocation goes out are queued and sent after it,
 in order; `write()` and `complete()` take an optional callback that reports whether the item was sent. A stream
 belongs to one invocation and ends with it: writes fail once the invocation completed, or once its connection
-was lost (a stream does not survive reconnecting). Streaming from the server to the client is not supported.
+was lost (a stream does not survive reconnecting).
+
+### Streaming from the server
+
+`stream()` calls a hub method that returns `IAsyncEnumerable<T>` or `ChannelReader<T>`. Its item callback runs
+for each item, in order; its completion callback runs once, when the stream has ended:
+
+```cpp
+// public async IAsyncEnumerable<int> Counter(int count, [EnumeratorCancellation] CancellationToken token)
+auto counter = connection.stream("Counter", { 10.0 },
+    [](const signalr::value& item) { std::cout << item.as_double() << std::endl; },
+    [](std::exception_ptr error) { /* nullptr: the hub method finished; otherwise why the stream ended */ });
+
+counter->cancel();              // the hub method's CancellationToken fires
+```
+
+The completion callback gets an error when the hub method throws, after `cancel()`, and when the connection is
+lost (a stream does not survive reconnecting). `cancel()` asks the server to stop and ends the stream right away:
+once it returns, the item callback does not run again and the completion callback has run. Releasing the
+returned `server_stream` does not cancel the stream. A hub method that streams in both directions takes client
+streams after the arguments, as `invoke()` does: `connection.stream("Transform", {}, { input }, on_item, on_complete)`.
 
 ### Threads
 
-All I/O runs on one internal thread. Callbacks (`on` handlers, `invoke`/`send`/`start`/`stop` completions, the
-disconnected, reconnecting and reconnected callbacks) never run on it: they run on the connection's scheduler, by default a pool of five worker
-threads. Don't block a callback for long, though; while it blocks, it holds a worker thread, and messages of a
-connection are processed one after the other.
+All I/O runs on one internal thread. Callbacks (`on` handlers, `invoke`/`send`/`start`/`stop` completions, stream
+callbacks, the disconnected, reconnecting and reconnected callbacks) never run on it: they run on the connection's
+scheduler, by default a pool of five worker threads. Don't block a callback for long, though; while it blocks, it
+holds a worker thread, and messages of a connection are processed one after the other. `cancel()`, and a call that
+fails right away (such as `invoke()` or `stream()` on a disconnected connection), run their callback on the calling
+thread before returning.
 
 ## Test
 

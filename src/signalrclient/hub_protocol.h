@@ -44,6 +44,29 @@ namespace signalr
         std::string target;
         std::vector<signalr::value> arguments;
         std::vector<std::string> stream_ids;
+
+    protected:
+        invocation_message(signalr::message_type message_type, std::string&& invocation_id, std::string&& target,
+            std::vector<signalr::value>&& args, std::vector<std::string>&& stream_ids)
+            : hub_invocation_message(invocation_id, message_type), target(target), arguments(args), stream_ids(stream_ids)
+        { }
+    };
+
+    // Same fields as an invocation; the server answers with stream items, then a completion.
+    struct stream_invocation_message : invocation_message
+    {
+        stream_invocation_message(std::string invocation_id, std::string target,
+            std::vector<signalr::value> args, std::vector<std::string> stream_ids = std::vector<std::string>())
+            : invocation_message(signalr::message_type::stream_invocation, std::move(invocation_id), std::move(target),
+                std::move(args), std::move(stream_ids))
+        { }
+    };
+
+    struct cancel_invocation_message : hub_invocation_message
+    {
+        explicit cancel_invocation_message(const std::string& invocation_id)
+            : hub_invocation_message(invocation_id, signalr::message_type::cancel_invocation)
+        { }
     };
 
     struct completion_message : hub_invocation_message

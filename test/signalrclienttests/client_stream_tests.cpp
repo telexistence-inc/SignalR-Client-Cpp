@@ -3,12 +3,9 @@
 
 #include "stdafx.h"
 #include "test_utils.h"
-#include "test_http_client.h"
-#include "test_websocket_client.h"
-#include "memory_log_writer.h"
+#include "hub_connection_harness.h"
 #include "client_stream_state.h"
 #include "signalrclient/client_stream.h"
-#include "signalrclient/hub_connection_builder.h"
 #include "signalrclient/signalr_exception.h"
 #include <condition_variable>
 
@@ -17,22 +14,6 @@ using namespace std::chrono;
 
 namespace
 {
-    std::string message_of(std::exception_ptr exception)
-    {
-        if (!exception)
-        {
-            return "";
-        }
-        try
-        {
-            std::rethrow_exception(exception);
-        }
-        catch (const std::exception& e)
-        {
-            return e.what();
-        }
-    }
-
     // Collects the outcome of write()/complete() callbacks; "" means success.
     class outcomes
     {
@@ -99,73 +80,6 @@ namespace
     private:
         std::mutex m_lock;
     };
-
-    // Records hub messages the client sent after the handshake, ignoring pings.
-    class wire
-    {
-    public:
-        std::function<void(const std::string&, std::function<void(std::exception_ptr)>)> send_function()
-        {
-            return [this](const std::string& message, std::function<void(std::exception_ptr)> callback)
-            {
-                {
-                    std::lock_guard<std::mutex> lock(m_lock);
-                    if (message.find("\"protocol\"") == std::string::npos && message != "{\"type\":6}\x1e")
-                    {
-                        m_messages.push_back(message);
-                        m_changed.notify_all();
-                    }
-                }
-                callback(nullptr);
-            };
-        }
-
-        std::vector<std::string> wait_for(size_t count)
-        {
-            std::unique_lock<std::mutex> lock(m_lock);
-            if (!m_changed.wait_for(lock, seconds(10), [&]() { return m_messages.size() >= count; }))
-            {
-                ADD_FAILURE() << "timed out waiting for " << count << " messages, got: " << dump_vector(m_messages);
-            }
-            return m_messages;
-        }
-
-    private:
-        std::mutex m_lock;
-        std::condition_variable m_changed;
-        std::vector<std::string> m_messages;
-    };
-
-    hub_connection create_connection(std::shared_ptr<test_websocket_client> websocket_client)
-    {
-        websocket_client->ordered_sends = true;
-        return hub_connection_builder::create(create_uri())
-            .with_logging(std::make_shared<memory_log_writer>(), trace_level::verbose)
-            .with_http_client_factory(create_test_http_client())
-            .with_websocket_factory([websocket_client](const signalr_client_config& config)
-                {
-                    websocket_client->set_config(config);
-                    return websocket_client;
-                })
-            .build();
-    }
-
-    void start(hub_connection& connection, const std::shared_ptr<test_websocket_client>& websocket_client)
-    {
-        auto started = manual_reset_event<void>();
-        connection.start([&started](std::exception_ptr exception) { started.set(exception); });
-        ASSERT_FALSE(websocket_client->receive_loop_started.wait(5000));
-        ASSERT_FALSE(websocket_client->handshake_sent.wait(5000));
-        websocket_client->receive_message("{ }\x1e");
-        started.get();
-    }
-
-    void stop(hub_connection& connection)
-    {
-        auto stopped = manual_reset_event<void>();
-        connection.stop([&stopped](std::exception_ptr exception) { stopped.set(exception); });
-        stopped.get();
-    }
 
     std::string send_and_wait(hub_connection& connection, const std::string& method, const std::vector<std::shared_ptr<client_stream>>& streams)
     {
