@@ -87,6 +87,30 @@ namespace signalr
         return m_pImpl->invoke(method_name, arguments, callback);
     }
 
+    void hub_connection::invoke(const std::string& method_name, const std::vector<signalr::value>& arguments,
+        const std::vector<std::shared_ptr<client_stream>>& streams, std::function<void(const signalr::value&, std::exception_ptr)> callback) noexcept
+    {
+        if (!m_pImpl)
+        {
+            callback(signalr::value(), std::make_exception_ptr(signalr_exception("invoke() cannot be called on destructed hub_connection instance")));
+            return;
+        }
+
+        m_pImpl->invoke(method_name, arguments, streams, callback);
+    }
+
+    void hub_connection::send(const std::string& method_name, const std::vector<signalr::value>& arguments,
+        const std::vector<std::shared_ptr<client_stream>>& streams, std::function<void(std::exception_ptr)> callback) noexcept
+    {
+        if (!m_pImpl)
+        {
+            callback(std::make_exception_ptr(signalr_exception("send() cannot be called on destructed hub_connection instance")));
+            return;
+        }
+
+        m_pImpl->send(method_name, arguments, streams, callback);
+    }
+
     void hub_connection::send(const std::string& method_name, const std::vector<signalr::value>& arguments, std::function<void(std::exception_ptr)> callback) noexcept
     {
         if (!m_pImpl)

@@ -26,7 +26,8 @@ test_websocket_client::test_websocket_client()
     : m_connect_function(std::make_shared<std::function<void(const std::string&, std::function<void(std::exception_ptr)>)>>([](const std::string&, std::function<void(std::exception_ptr)> callback) { callback(nullptr); })),
     m_send_function(std::make_shared<std::function<void(const std::string& msg, std::function<void(std::exception_ptr)>)>>([](const std::string msg, std::function<void(std::exception_ptr)> callback) { callback(nullptr); })),
     m_close_function(std::make_shared<std::function<void(std::function<void(std::exception_ptr)>)>>([](std::function<void(std::exception_ptr)> callback) { callback(nullptr); })),
-    m_receive_message_event(), m_receive_message(), m_stopped(true), receive_count(0), ignore_pings(true)
+    m_receive_message_event(), m_receive_message(), m_stopped(true), receive_count(0), ignore_pings(true), ordered_sends(false),
+    m_send_queue(std::make_shared<send_queue>())
 {
     m_receive_loop_not_running.cancel();
 }
@@ -111,7 +112,7 @@ void test_websocket_client::send(const std::string& payload, signalr::transfer_f
     handshake_sent.cancel();
     auto local_copy = m_send_function;
     auto l_ignore_pings = ignore_pings;
-    m_scheduler->schedule([payload, callback, local_copy, l_ignore_pings]()
+    auto send_one = [payload, callback, local_copy, l_ignore_pings]()
         {
             if (l_ignore_pings && payload.find("\"type\":6") != -1)
             {
@@ -119,6 +120,41 @@ void test_websocket_client::send(const std::string& payload, signalr::transfer_f
                 return;
             }
             (*local_copy)(payload, callback);
+        };
+
+    if (!ordered_sends)
+    {
+        m_scheduler->schedule(send_one);
+        return;
+    }
+
+    auto queue = m_send_queue;
+    {
+        std::lock_guard<std::mutex> lock(queue->lock);
+        queue->pending.push(send_one);
+        if (queue->draining)
+        {
+            return;
+        }
+        queue->draining = true;
+    }
+    m_scheduler->schedule([queue]()
+        {
+            while (true)
+            {
+                std::function<void()> next;
+                {
+                    std::lock_guard<std::mutex> lock(queue->lock);
+                    if (queue->pending.empty())
+                    {
+                        queue->draining = false;
+                        return;
+                    }
+                    next = std::move(queue->pending.front());
+                    queue->pending.pop();
+                }
+                next();
+            }
         });
 }
 

@@ -3,6 +3,7 @@
 add_executable(signalrclient_e2e_tests
   connection_tests.cpp
   reconnect_tests.cpp
+  stream_tests.cpp
 )
 
 target_link_libraries(signalrclient_e2e_tests PRIVATE microsoft-signalr gtest_main)

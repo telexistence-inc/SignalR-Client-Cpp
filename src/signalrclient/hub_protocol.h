@@ -61,6 +61,15 @@ namespace signalr
         bool has_result;
     };
 
+    struct stream_item_message : hub_invocation_message
+    {
+        stream_item_message(const std::string& invocation_id, const signalr::value& item)
+            : hub_invocation_message(invocation_id, signalr::message_type::stream_item), item(item)
+        { }
+
+        signalr::value item;
+    };
+
     struct ping_message : hub_message
     {
         ping_message() : hub_message(signalr::message_type::ping) {}

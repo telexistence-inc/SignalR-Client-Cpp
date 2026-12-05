@@ -18,6 +18,7 @@ namespace signalr
 
         virtual void stop(std::function<void(std::exception_ptr)> callback) = 0;
 
+        // Payloads must go out in the order send() was called: stream items follow their invocation.
         virtual void send(const std::string& payload, transfer_format transfer_format, std::function<void(std::exception_ptr)> callback) = 0;
 
         virtual void receive(std::function<void(const std::string&, std::exception_ptr)> callback) = 0;
