@@ -60,6 +60,14 @@ inline void stop(signalr::hub_connection& connection)
     rethrow_if(wait_for(future, "stop"));
 }
 
+inline void send(signalr::hub_connection& connection, const std::string& method)
+{
+    std::promise<std::exception_ptr> done;
+    auto future = done.get_future();
+    connection.send(method, std::vector<signalr::value>(), [&done](std::exception_ptr exception) { done.set_value(exception); });
+    rethrow_if(wait_for(future, method.c_str()));
+}
+
 inline signalr::value invoke(signalr::hub_connection& connection, const std::string& method, const std::vector<signalr::value>& arguments = {})
 {
     auto done = std::make_shared<std::promise<signalr::value>>();

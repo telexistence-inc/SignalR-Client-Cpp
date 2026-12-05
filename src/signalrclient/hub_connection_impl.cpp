@@ -467,6 +467,7 @@ namespace signalr
 
         if (!reconnector)
         {
+            end_restartable_invocations();
             invoke_user_callback("disconnected", [&]() { m_disconnected(exception); });
             return;
         }
@@ -502,6 +503,7 @@ namespace signalr
             {
                 m_logger.log(trace_level::info, "reconnected. connection id: " + connection_id);
             }
+            restart_invocations();
             invoke_user_callback("reconnected", [&]() { m_reconnected(connection_id); });
             if (lost_again)
             {
@@ -566,6 +568,7 @@ namespace signalr
                     return;
                 }
 
+                connection->end_restartable_invocations();
                 connection->invoke_user_callback("disconnected", [&]() { connection->m_disconnected(reason); });
                 connection->complete_stop_callbacks(nullptr);
             }, nullptr);
@@ -772,9 +775,119 @@ namespace signalr
     void hub_connection_impl::send(const std::string& method_name, const std::vector<signalr::value>& arguments,
         const std::vector<std::shared_ptr<client_stream>>& streams, std::function<void(std::exception_ptr)> callback) noexcept
     {
-        invoke_hub_method(message_type::invocation, method_name, arguments, states_of(streams), "",
+        send(method_name, arguments, streams, on_connection_lost::end_streams, std::move(callback));
+    }
+
+    void hub_connection_impl::send(const std::string& method_name, const std::vector<signalr::value>& arguments,
+        const std::vector<std::shared_ptr<client_stream>>& streams, on_connection_lost when_lost, std::function<void(std::exception_ptr)> callback) noexcept
+    {
+        auto stream_states = states_of(streams);
+        auto connection_generation = invoke_hub_method(message_type::invocation, method_name, arguments, stream_states, "",
             [callback]() { callback(nullptr); },
             [callback](const std::exception_ptr e){ callback(e); });
+
+        if (when_lost != on_connection_lost::restart_after_reconnect || connection_generation == 0 || stream_states.empty())
+        {
+            return;
+        }
+        for (const auto& stream : stream_states)
+        {
+            if (stream->has_failed())
+            {
+                return;
+            }
+        }
+
+        std::lock_guard<std::mutex> lock(m_restartable_lock);
+        m_restartable_invocations.push_back(std::make_shared<restartable_invocation>(
+            restartable_invocation{ method_name, arguments, stream_states, connection_generation }));
+    }
+
+    void hub_connection_impl::restart_invocations()
+    {
+        std::vector<std::shared_ptr<restartable_invocation>> invocations;
+        std::vector<std::shared_ptr<restartable_invocation>> ended;
+        {
+            std::lock_guard<std::mutex> lock(m_restartable_lock);
+            for (const auto& invocation : m_restartable_invocations)
+            {
+                (has_ended(*invocation) ? ended : invocations).push_back(invocation);
+            }
+            m_restartable_invocations = invocations;
+        }
+        for (const auto& invocation : ended)
+        {
+            fail_streams(invocation->streams, std::make_exception_ptr(signalr_exception("another stream of this invocation failed")));
+        }
+
+        const auto connection_generation = m_connection_generation.load();
+        for (const auto& invocation : invocations)
+        {
+            // sent on this connection already, by a send() that raced with the reconnect
+            if (invocation->connection_generation == connection_generation)
+            {
+                continue;
+            }
+
+            std::vector<std::string> stream_ids;
+            for (const auto& stream : invocation->streams)
+            {
+                auto stream_id = std::to_string(++m_next_stream_id);
+                if (!stream->rebind(stream_id))
+                {
+                    break;
+                }
+                stream_ids.push_back(stream_id);
+            }
+            if (stream_ids.size() != invocation->streams.size())
+            {
+                // without every stream, the hub method would wait forever for the missing one
+                fail_streams(invocation->streams, std::make_exception_ptr(signalr_exception("another stream of this invocation failed")));
+                continue;
+            }
+
+            if (m_logger.is_enabled(trace_level::info))
+            {
+                m_logger.log(trace_level::info, "restarting '" + invocation->method_name + "' after reconnecting");
+            }
+            auto logger = m_logger;
+            auto method_name = invocation->method_name;
+            // a failure leaves the streams waiting for the next reconnect
+            invocation->connection_generation = send_invocation(message_type::invocation, invocation->method_name, invocation->arguments,
+                invocation->streams, stream_ids, "", []() {}, [logger, method_name](const std::exception_ptr)
+                {
+                    logger.log(trace_level::warning, "failed to restart '" + method_name + "' after reconnecting");
+                });
+        }
+    }
+
+    void hub_connection_impl::end_restartable_invocations()
+    {
+        std::vector<std::shared_ptr<restartable_invocation>> invocations;
+        {
+            std::lock_guard<std::mutex> lock(m_restartable_lock);
+            invocations.swap(m_restartable_invocations);
+        }
+
+        auto error = std::make_exception_ptr(signalr_exception("the connection of this stream was stopped"));
+        for (const auto& invocation : invocations)
+        {
+            fail_streams(invocation->streams, error);
+        }
+    }
+
+    bool hub_connection_impl::has_ended(const restartable_invocation& invocation)
+    {
+        bool all_completed = true;
+        for (const auto& stream : invocation.streams)
+        {
+            if (stream->has_failed())
+            {
+                return true;
+            }
+            all_completed = all_completed && stream->is_completed();
+        }
+        return all_completed;
     }
 
     std::shared_ptr<server_stream> hub_connection_impl::stream(const std::string& method_name, const std::vector<signalr::value>& arguments,
@@ -948,31 +1061,38 @@ namespace signalr
         }
     }
 
-    void hub_connection_impl::invoke_hub_method(message_type invocation_type, const std::string& method_name, const std::vector<signalr::value>& arguments,
+    uint64_t hub_connection_impl::invoke_hub_method(message_type invocation_type, const std::string& method_name, const std::vector<signalr::value>& arguments,
         const std::vector<std::shared_ptr<client_stream_state>>& streams, const std::string& callback_id,
         std::function<void()> set_completion, std::function<void(const std::exception_ptr)> set_exception) noexcept
     {
-        auto fail = [this, &streams, &callback_id, &set_exception](std::exception_ptr error)
-        {
-            m_callback_manager.remove_callback(callback_id);
-            fail_streams(streams, error);
-            set_exception(error);
-        };
-
         std::vector<std::string> stream_ids;
         if (!bind_streams(streams, stream_ids))
         {
             m_callback_manager.remove_callback(callback_id);
             set_exception(std::make_exception_ptr(signalr_exception("a client_stream can only be passed to one invocation, and must not be null")));
-            return;
+            return 0;
         }
+
+        auto fail = [streams, set_exception](const std::exception_ptr error)
+        {
+            fail_streams(streams, error);
+            set_exception(error);
+        };
 
         if (get_connection_state() == connection_state::reconnecting)
         {
+            m_callback_manager.remove_callback(callback_id);
             fail(std::make_exception_ptr(signalr_exception("cannot send data while the connection is reconnecting")));
-            return;
+            return 0;
         }
 
+        return send_invocation(invocation_type, method_name, arguments, streams, stream_ids, callback_id, std::move(set_completion), fail);
+    }
+
+    uint64_t hub_connection_impl::send_invocation(message_type invocation_type, const std::string& method_name, const std::vector<signalr::value>& arguments,
+        const std::vector<std::shared_ptr<client_stream_state>>& streams, const std::vector<std::string>& stream_ids, const std::string& callback_id,
+        std::function<void()> set_completion, std::function<void(const std::exception_ptr)> set_exception) noexcept
+    {
         try
         {
             std::string message;
@@ -991,7 +1111,7 @@ namespace signalr
             // weak_ptr prevents a circular dependency leading to memory leak and other problems
             auto weak_hub_connection = std::weak_ptr<hub_connection_impl>(shared_from_this());
 
-            m_connection->send(message, m_protocol->transfer_format(), [set_completion, set_exception, weak_hub_connection, callback_id, streams](std::exception_ptr exception)
+            m_connection->send(message, m_protocol->transfer_format(), [set_completion, set_exception, weak_hub_connection, callback_id](std::exception_ptr exception)
                 {
                     if (exception)
                     {
@@ -1000,7 +1120,6 @@ namespace signalr
                         {
                             hub_connection->m_callback_manager.remove_callback(callback_id);
                         }
-                        fail_streams(streams, exception);
                         set_exception(exception);
                     }
                     else
@@ -1029,6 +1148,7 @@ namespace signalr
                         hub_connection->send_stream_message(connection_generation, stream_message, std::move(callback));
                     });
             }
+            return connection_generation;
         }
         catch (const std::exception& e)
         {
@@ -1036,7 +1156,9 @@ namespace signalr
             {
                 m_logger.log(trace_level::warning, std::string("failed to send invocation: ").append(e.what()));
             }
-            fail(std::current_exception());
+            m_callback_manager.remove_callback(callback_id);
+            set_exception(std::current_exception());
+            return 0;
         }
     }
 

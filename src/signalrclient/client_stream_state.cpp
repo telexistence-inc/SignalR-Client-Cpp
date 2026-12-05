@@ -38,6 +38,23 @@ namespace signalr
         drain();
     }
 
+    bool client_stream_state::rebind(const std::string& stream_id)
+    {
+        std::lock_guard<std::mutex> lock(m_lock);
+        if (m_failure)
+        {
+            return false;
+        }
+        m_stream_id = stream_id;
+        // writes queue until attach(), instead of failing on the lost connection
+        m_send = nullptr;
+        if (m_completed && (m_queue.empty() || !m_queue.back().is_completion))
+        {
+            m_queue.push_back(operation{ true, signalr::value(), m_completion_error, nullptr });
+        }
+        return true;
+    }
+
     void client_stream_state::fail(std::exception_ptr error)
     {
         std::deque<operation> pending;
@@ -74,6 +91,12 @@ namespace signalr
         return m_completed || m_failure;
     }
 
+    bool client_stream_state::has_failed() const
+    {
+        std::lock_guard<std::mutex> lock(m_lock);
+        return m_failure != nullptr;
+    }
+
     void client_stream_state::enqueue(operation op, bool completes)
     {
         std::exception_ptr rejected;
@@ -90,7 +113,11 @@ namespace signalr
             }
             else
             {
-                m_completed = completes;
+                if (completes)
+                {
+                    m_completed = true;
+                    m_completion_error = op.error;
+                }
                 m_queue.push_back(std::move(op));
                 if (m_send && !m_draining)
                 {

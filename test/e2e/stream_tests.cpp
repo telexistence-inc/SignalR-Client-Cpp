@@ -3,6 +3,9 @@
 
 #include "e2e_utils.h"
 #include "signalrclient/client_stream.h"
+#include <algorithm>
+#include <condition_variable>
+#include <mutex>
 
 using namespace signalr;
 
@@ -112,4 +115,45 @@ TEST(e2e_stream, completing_with_an_error_fails_the_invocation)
     ASSERT_THROW(wait_for(result, "Concat"), std::exception);
     ASSERT_EQ("still connected", invoke(connection, "Echo", { "still connected" }).as_string());
     stop(connection);
+}
+
+TEST(e2e_stream, a_restartable_send_carries_on_after_reconnecting)
+{
+    SKIP_WITHOUT_TEST_SERVER();
+    std::mutex lock;
+    std::condition_variable changed;
+    std::vector<std::string> relayed;
+    std::promise<void> reconnected;
+    auto reconnected_future = reconnected.get_future();
+    auto connection = hub_connection_builder::create(test_hub_url()).with_automatic_reconnect().build();
+    connection.on("Relayed", [&](const std::vector<value>& arguments)
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            relayed.push_back(arguments[0].as_string());
+            changed.notify_all();
+        });
+    auto was_relayed = [&](const std::string& item)
+    {
+        std::unique_lock<std::mutex> guard(lock);
+        return changed.wait_for(guard, e2e_timeout, [&]() { return std::find(relayed.begin(), relayed.end(), item) != relayed.end(); });
+    };
+    connection.set_reconnected([&reconnected](const std::string&) { reconnected.set_value(); });
+    start(connection);
+
+    auto frames = client_stream::create();
+    std::promise<std::exception_ptr> sent;
+    auto sent_future = sent.get_future();
+    connection.send("Relay", {}, { frames }, on_connection_lost::restart_after_reconnect,
+        [&sent](std::exception_ptr exception) { sent.set_value(exception); });
+    rethrow_if(wait_for(sent_future, "send"));
+    frames->write("before");
+    ASSERT_TRUE(was_relayed("before"));
+
+    send(connection, "DropConnection");
+    wait_for(reconnected_future, "reconnected");
+    frames->write("after");
+    ASSERT_TRUE(was_relayed("after"));
+
+    stop(connection);
+    ASSERT_TRUE(frames->is_completed());
 }

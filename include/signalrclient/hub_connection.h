@@ -70,6 +70,12 @@ namespace signalr
             const std::vector<std::shared_ptr<client_stream>>& streams,
             std::function<void(std::exception_ptr)> callback = [](std::exception_ptr) {}) noexcept;
 
+        // The same, choosing what a lost connection does to the streams; see on_connection_lost. The callback
+        // reports the first send only.
+        SIGNALRCLIENT_API void send(const std::string& method_name, const std::vector<signalr::value>& arguments,
+            const std::vector<std::shared_ptr<client_stream>>& streams, on_connection_lost when_lost,
+            std::function<void(std::exception_ptr)> callback = [](std::exception_ptr) {}) noexcept;
+
         // Server-to-client streaming from a hub method that returns IAsyncEnumerable<T> or ChannelReader<T>. on_item
         // runs for each item, in order; on_complete runs once, with nullptr when the hub method finished, or with the
         // reason the stream ended otherwise (a hub error, cancel(), a lost connection). See server_stream.

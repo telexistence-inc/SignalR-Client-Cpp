@@ -165,7 +165,24 @@ lines->complete();              // or complete("reason"): the hub method's enume
 `send()` takes streams the same way. Items written before the invocation goes out are queued and sent after it,
 in order; `write()` and `complete()` take an optional callback that reports whether the item was sent. A stream
 belongs to one invocation and ends with it: writes fail once the invocation completed, or once its connection
-was lost (a stream does not survive reconnecting).
+was lost.
+
+With automatic reconnect, `send()` can restart the hub method after reconnecting instead, for streams where only
+the latest item counts, such as camera frames:
+
+```cpp
+// public async Task PublishFrames(string camera, IAsyncEnumerable<byte[]> frames)
+auto frames = signalr::client_stream::create();
+connection.send("PublishFrames", { "head" }, { frames }, signalr::on_connection_lost::restart_after_reconnect);
+```
+
+While reconnecting, writes fail and their items are dropped. Once reconnected, and before the reconnected
+callback runs, the hub method is called again with the same arguments: it starts over and receives what is
+written from then on, so the producer just keeps writing. A stream completed in the meantime is completed again on
+the new call, and an invocation is no longer restarted once all its streams completed or one of them failed. The
+streams end when the connection stops for good: after `stop()`, when reconnecting gives up, or on a lost
+connection without automatic reconnect. The send callback reports the first call only; a restart that fails is
+logged, and tried again after the next reconnect.
 
 ### Streaming from the server
 
