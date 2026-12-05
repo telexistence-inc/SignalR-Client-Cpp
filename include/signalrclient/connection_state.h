@@ -11,6 +11,8 @@ namespace signalr
         connecting,
         connected,
         disconnecting,
-        disconnected
+        disconnected,
+        // Lost the connection and retrying, see hub_connection_builder::with_automatic_reconnect().
+        reconnecting
     };
 }

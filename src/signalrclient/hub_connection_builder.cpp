@@ -20,33 +20,13 @@ namespace signalr
     {
     }
 
-    hub_connection_builder::hub_connection_builder(const hub_connection_builder& rhs)
-        : m_url(rhs.m_url), m_logger(rhs.m_logger), m_log_level(rhs.m_log_level)
-    {
-    }
+    hub_connection_builder::hub_connection_builder(const hub_connection_builder&) = default;
 
-    hub_connection_builder::hub_connection_builder(hub_connection_builder&& rhs) noexcept
-        : m_url(std::move(rhs.m_url)), m_logger(std::move(rhs.m_logger)), m_log_level(rhs.m_log_level)
-    {
-    }
+    hub_connection_builder::hub_connection_builder(hub_connection_builder&&) noexcept = default;
 
-    hub_connection_builder& hub_connection_builder::operator=(hub_connection_builder&& rhs) noexcept
-    {
-        m_url = std::move(rhs.m_url);
-        m_logger = std::move(rhs.m_logger);
-        m_log_level = rhs.m_log_level;
+    hub_connection_builder& hub_connection_builder::operator=(hub_connection_builder&&) noexcept = default;
 
-        return *this;
-    }
-
-    hub_connection_builder& hub_connection_builder::operator=(const hub_connection_builder& rhs)
-    {
-        m_url = rhs.m_url;
-        m_logger = rhs.m_logger;
-        m_log_level = rhs.m_log_level;
-
-        return *this;
-    }
+    hub_connection_builder& hub_connection_builder::operator=(const hub_connection_builder&) = default;
 
     hub_connection_builder::~hub_connection_builder()
     {}
@@ -77,6 +57,27 @@ namespace signalr
     {
         m_skip_negotiation = skip;
 
+        return *this;
+    }
+
+    hub_connection_builder& hub_connection_builder::with_automatic_reconnect()
+    {
+        return with_automatic_reconnect(std::make_shared<fixed_delays_reconnect_policy>());
+    }
+
+    hub_connection_builder& hub_connection_builder::with_automatic_reconnect(std::vector<std::chrono::milliseconds> delays)
+    {
+        return with_automatic_reconnect(std::make_shared<fixed_delays_reconnect_policy>(std::move(delays)));
+    }
+
+    hub_connection_builder& hub_connection_builder::with_automatic_reconnect(std::shared_ptr<reconnect_policy> policy)
+    {
+        if (!policy)
+        {
+            throw std::invalid_argument("policy must not be null");
+        }
+
+        m_reconnect_policy = std::move(policy);
         return *this;
     }
 
@@ -115,6 +116,6 @@ namespace signalr
             hub_protocol = std::unique_ptr<json_hub_protocol>(new json_hub_protocol());
         }
 
-        return hub_connection(m_url, std::move(hub_protocol), m_log_level, m_logger, m_http_client_factory, m_websocket_factory, m_skip_negotiation);
+        return hub_connection(m_url, std::move(hub_protocol), m_log_level, m_logger, m_http_client_factory, m_websocket_factory, m_skip_negotiation, m_reconnect_policy);
     }
 }

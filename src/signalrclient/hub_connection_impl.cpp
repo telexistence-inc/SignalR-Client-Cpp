@@ -25,10 +25,11 @@ namespace signalr
 
     std::shared_ptr<hub_connection_impl> hub_connection_impl::create(const std::string& url, std::unique_ptr<hub_protocol>&& hub_protocol,
         trace_level trace_level, const std::shared_ptr<log_writer>& log_writer, std::function<std::shared_ptr<http_client>(const signalr_client_config&)> http_client_factory,
-        std::function<std::shared_ptr<websocket_client>(const signalr_client_config&)> websocket_factory, const bool skip_negotiation)
+        std::function<std::shared_ptr<websocket_client>(const signalr_client_config&)> websocket_factory, const bool skip_negotiation,
+        std::shared_ptr<reconnect_policy> reconnect_policy)
     {
         auto connection = std::shared_ptr<hub_connection_impl>(new hub_connection_impl(url, std::move(hub_protocol),
-            trace_level, log_writer, http_client_factory, websocket_factory, skip_negotiation));
+            trace_level, log_writer, http_client_factory, websocket_factory, skip_negotiation, std::move(reconnect_policy)));
 
         connection->initialize();
 
@@ -37,11 +38,15 @@ namespace signalr
 
     hub_connection_impl::hub_connection_impl(const std::string& url, std::unique_ptr<hub_protocol>&& hub_protocol, trace_level trace_level,
         const std::shared_ptr<log_writer>& log_writer, std::function<std::shared_ptr<http_client>(const signalr_client_config&)> http_client_factory,
-        std::function<std::shared_ptr<websocket_client>(const signalr_client_config&)> websocket_factory, const bool skip_negotiation)
+        std::function<std::shared_ptr<websocket_client>(const signalr_client_config&)> websocket_factory, const bool skip_negotiation,
+        std::shared_ptr<reconnect_policy> reconnect_policy)
         : m_connection(connection_impl::create(url, trace_level, log_writer, http_client_factory, websocket_factory, skip_negotiation))
             , m_logger(log_writer, trace_level),
         m_callback_manager("connection went out of scope before invocation result was received"),
-        m_handshakeReceived(false), m_disconnected([](std::exception_ptr) noexcept {}), m_protocol(std::move(hub_protocol))
+        m_handshakeReceived(false), m_disconnected([](std::exception_ptr) noexcept {}), m_protocol(std::move(hub_protocol)),
+        m_reconnect_policy(std::move(reconnect_policy)), m_reconnecting([](std::exception_ptr) noexcept {}),
+        m_reconnected([](const std::string&) noexcept {}), m_close_allows_reconnect(true), m_stop_requested(false),
+        m_finishing_reconnect(false), m_open_connections(0), m_lost_during_reconnect(false)
     {
         hub_message ping_msg(signalr::message_type::ping);
         m_cached_ping = m_protocol->write_message(&ping_msg);
@@ -83,7 +88,7 @@ namespace signalr
 
                 connection->m_callback_manager.clear("connection was stopped before invocation result was received");
 
-                connection->m_disconnected(exception);
+                connection->handle_disconnected(exception);
             }
         });
     }
@@ -113,6 +118,33 @@ namespace signalr
 
     void hub_connection_impl::start(std::function<void(std::exception_ptr)> callback) noexcept
     {
+        {
+            std::unique_lock<std::mutex> lock(m_reconnect_lock);
+            if (m_reconnector || m_finishing_reconnect)
+            {
+                lock.unlock();
+                callback(std::make_exception_ptr(signalr_exception(
+                    "the connection can only be started if it is in the disconnected state")));
+                return;
+            }
+            m_stop_requested = false;
+        }
+
+        start_internal(std::move(callback));
+    }
+
+    void hub_connection_impl::start_internal(std::function<void(std::exception_ptr)> user_callback) noexcept
+    {
+        // The handshake can fail on several paths (send error, timeout, disconnect); only the first one reports.
+        auto called = std::make_shared<std::atomic<bool>>(false);
+        std::function<void(std::exception_ptr)> callback = [called, user_callback](std::exception_ptr exception)
+        {
+            if (!called->exchange(true))
+            {
+                user_callback(exception);
+            }
+        };
+
         if (m_connection->get_connection_state() != connection_state::disconnected)
         {
             callback(std::make_exception_ptr(signalr_exception(
@@ -124,6 +156,7 @@ namespace signalr
         m_handshakeTask = std::make_shared<completion_event>();
         m_disconnect_cts = std::make_shared<cancellation_token_source>();
         m_handshakeReceived = false;
+        m_close_allows_reconnect = true;
         std::weak_ptr<hub_connection_impl> weak_connection = shared_from_this();
         m_connection->start([weak_connection, callback](std::exception_ptr start_exception)
             {
@@ -137,10 +170,15 @@ namespace signalr
 
                 if (start_exception)
                 {
-                    assert(connection->get_connection_state() == connection_state::disconnected);
+                    assert(connection->m_connection->get_connection_state() == connection_state::disconnected);
                     // connection didn't start, don't call stop
                     callback(start_exception);
                     return;
+                }
+
+                {
+                    std::lock_guard<std::mutex> lock(connection->m_reconnect_lock);
+                    ++connection->m_open_connections;
                 }
 
                 std::shared_ptr<std::mutex> handshake_request_lock = std::make_shared<std::mutex>();
@@ -150,14 +188,6 @@ namespace signalr
                 {
                     assert(fromSend ? *handshake_request_done : true);
 
-                    auto connection = weak_connection.lock();
-                    if (!connection)
-                    {
-                        // The connection has been destructed
-                        callback(std::make_exception_ptr(signalr_exception("the hub connection has been deconstructed")));
-                        return;
-                    }
-
                     {
                         std::lock_guard<std::mutex> lock(*handshake_request_lock);
                         // connection.send will be waiting on the handshake task which has been set by the caller already
@@ -166,6 +196,14 @@ namespace signalr
                             return;
                         }
                         *handshake_request_done = true;
+                    }
+
+                    auto connection = weak_connection.lock();
+                    if (!connection)
+                    {
+                        // The connection has been destructed
+                        callback(std::make_exception_ptr(signalr_exception("the hub connection has been deconstructed")));
+                        return;
                     }
 
                     try
@@ -265,7 +303,16 @@ namespace signalr
 
     void hub_connection_impl::stop(std::function<void(std::exception_ptr)> callback, bool is_dtor) noexcept
     {
-        if (get_connection_state() == connection_state::disconnected)
+        std::shared_ptr<reconnector> reconnector;
+        bool finishing_reconnect;
+        {
+            std::lock_guard<std::mutex> lock(m_reconnect_lock);
+            m_stop_requested = true;
+            reconnector = m_reconnector;
+            finishing_reconnect = m_finishing_reconnect;
+        }
+
+        if (!reconnector && !finishing_reconnect && m_connection->get_connection_state() == connection_state::disconnected)
         {
             // don't log if already disconnected and stop called from dtor, it's just noise
             if (!is_dtor)
@@ -275,46 +322,244 @@ namespace signalr
             callback(nullptr);
             return;
         }
-        else
-        {
-            {
-                std::lock_guard<std::mutex> lock(m_stop_callback_lock);
-                m_stop_callbacks.push_back(callback);
 
-                if (m_stop_callbacks.size() > 1)
-                {
-                    m_logger.log(trace_level::info, "Stop is already in progress, waiting for it to finish.");
-                    // we already registered the callback
-                    // so we can just return now as the in-progress stop will trigger the callback when it completes
-                    return;
-                }
+        {
+            std::lock_guard<std::mutex> lock(m_stop_callback_lock);
+            m_stop_callbacks.push_back(callback);
+
+            if (m_stop_callbacks.size() > 1)
+            {
+                m_logger.log(trace_level::info, "Stop is already in progress, waiting for it to finish.");
+                // we already registered the callback
+                // so we can just return now as the in-progress stop will trigger the callback when it completes
+                return;
             }
+        }
+
+        if (finishing_reconnect || (reconnector && reconnector->cancel()))
+        {
+            m_logger.log(trace_level::info, "stopping while reconnecting.");
+            // aborts a running attempt; finish_reconnect() completes the stop callbacks
+            m_connection->stop([](std::exception_ptr) {}, nullptr);
+            return;
+        }
+
+        std::weak_ptr<hub_connection_impl> weak_connection = shared_from_this();
+        m_connection->stop([weak_connection](std::exception_ptr exception)
+            {
+                auto connection = weak_connection.lock();
+                if (connection)
+                {
+                    connection->complete_stop_callbacks(exception);
+                }
+            }, nullptr);
+    }
+
+    void hub_connection_impl::complete_stop_callbacks(std::exception_ptr exception)
+    {
+        std::vector<std::function<void(std::exception_ptr)>> callbacks;
+
+        {
+            std::lock_guard<std::mutex> lock(m_stop_callback_lock);
+            // copy the callbacks out and clear the list inside the lock
+            // then run the callbacks outside of the lock
+            callbacks.swap(m_stop_callbacks);
+        }
+
+        for (auto& callback : callbacks)
+        {
+            callback(exception);
+        }
+    }
+
+    void hub_connection_impl::handle_disconnected(std::exception_ptr exception, bool connection_closed)
+    {
+        std::shared_ptr<reconnector> reconnector;
+        {
+            std::lock_guard<std::mutex> lock(m_reconnect_lock);
+            if (connection_closed)
+            {
+                --m_open_connections;
+            }
+
+            if (m_reconnector)
+            {
+                // A failed attempt, which the reconnector learns about through the attempt's callback. If the attempt
+                // had connected, the connection dropped before on_reconnect_finished() ran; it handles the loss.
+                if (m_handshakeReceived)
+                {
+                    m_lost_during_reconnect = true;
+                    m_lost_during_reconnect_reason = exception;
+                }
+                return;
+            }
+
+            if (m_finishing_reconnect)
+            {
+                return;
+            }
+
+            if (exception && m_reconnect_policy && !m_stop_requested && m_handshakeReceived && m_close_allows_reconnect)
+            {
+                std::weak_ptr<hub_connection_impl> weak_connection = shared_from_this();
+                m_reconnector = reconnector::create(m_reconnect_policy, m_signalr_client_config.get_scheduler(), m_logger,
+                    [weak_connection](std::function<void(std::exception_ptr)> done)
+                    {
+                        auto connection = weak_connection.lock();
+                        if (!connection)
+                        {
+                            done(std::make_exception_ptr(signalr_exception("the hub connection has been deconstructed")));
+                            return;
+                        }
+                        bool stop_requested;
+                        {
+                            std::lock_guard<std::mutex> lock(connection->m_reconnect_lock);
+                            stop_requested = connection->m_stop_requested;
+                        }
+                        if (stop_requested)
+                        {
+                            done(std::make_exception_ptr(canceled_exception()));
+                            return;
+                        }
+                        connection->start_internal(std::move(done));
+                    },
+                    [weak_connection](reconnector::outcome outcome, std::exception_ptr exception)
+                    {
+                        auto connection = weak_connection.lock();
+                        if (connection)
+                        {
+                            connection->on_reconnect_finished(outcome, exception);
+                        }
+                    });
+                reconnector = m_reconnector;
+            }
+        }
+
+        if (!reconnector)
+        {
+            invoke_user_callback("disconnected", [&]() { m_disconnected(exception); });
+            return;
+        }
+
+        m_logger.log(trace_level::warning, "connection lost, reconnecting.");
+        invoke_user_callback("reconnecting", [&]() { m_reconnecting(exception); });
+        reconnector->start(exception);
+    }
+
+    void hub_connection_impl::on_reconnect_finished(reconnector::outcome outcome, std::exception_ptr exception)
+    {
+        bool lost_again;
+        std::exception_ptr lost_again_reason;
+        {
+            std::lock_guard<std::mutex> lock(m_reconnect_lock);
+            m_reconnector.reset();
+            lost_again = m_lost_during_reconnect;
+            lost_again_reason = m_lost_during_reconnect_reason;
+            m_lost_during_reconnect = false;
+            m_lost_during_reconnect_reason = nullptr;
+            if (outcome != reconnector::outcome::reconnected)
+            {
+                m_finishing_reconnect = true;
+            }
+        }
+
+        switch (outcome)
+        {
+        case reconnector::outcome::reconnected:
+        {
+            auto connection_id = m_connection->get_connection_id();
+            if (m_logger.is_enabled(trace_level::info))
+            {
+                m_logger.log(trace_level::info, "reconnected. connection id: " + connection_id);
+            }
+            invoke_user_callback("reconnected", [&]() { m_reconnected(connection_id); });
+            if (lost_again)
+            {
+                handle_disconnected(lost_again_reason, /* connection_closed */ false);
+            }
+            break;
+        }
+        case reconnector::outcome::gave_up:
+        case reconnector::outcome::canceled:
+        {
+            // A canceled attempt can report back while connection_impl holds its stop lock, so stopping
+            // the connection from here could deadlock.
+            auto reason = outcome == reconnector::outcome::gave_up ? exception : nullptr;
             std::weak_ptr<hub_connection_impl> weak_connection = shared_from_this();
-            m_connection->stop([weak_connection](std::exception_ptr exception)
+            m_signalr_client_config.get_scheduler()->schedule([weak_connection, reason]()
                 {
                     auto connection = weak_connection.lock();
-                    if (!connection)
+                    if (connection)
                     {
-                        return;
+                        connection->finish_reconnect(reason);
                     }
+                });
+            break;
+        }
+        }
+    }
 
-                    assert(connection->get_connection_state() == connection_state::disconnected);
+    void hub_connection_impl::finish_reconnect(std::exception_ptr reason)
+    {
+        std::weak_ptr<hub_connection_impl> weak_connection = shared_from_this();
+        m_connection->stop([weak_connection, reason](std::exception_ptr)
+            {
+                auto connection = weak_connection.lock();
+                if (!connection)
+                {
+                    return;
+                }
 
-                    std::vector<std::function<void(std::exception_ptr)>> callbacks;
-
+                bool done;
+                {
+                    std::lock_guard<std::mutex> lock(connection->m_reconnect_lock);
+                    // the last attempt's disconnect must have been handled (and swallowed) first,
+                    // otherwise it would report disconnected a second time
+                    done = connection->m_open_connections <= 0
+                        && connection->m_connection->get_connection_state() == connection_state::disconnected;
+                    if (done)
                     {
-                        std::lock_guard<std::mutex> lock(connection->m_stop_callback_lock);
-                        // copy the callbacks out and clear the list inside the lock
-                        // then run the callbacks outside of the lock
-                        callbacks = connection->m_stop_callbacks;
-                        connection->m_stop_callbacks.clear();
+                        connection->m_finishing_reconnect = false;
                     }
+                }
 
-                    for (auto& callback : callbacks)
-                    {
-                        callback(exception);
-                    }
-                }, nullptr);
+                if (!done)
+                {
+                    connection->m_signalr_client_config.get_scheduler()->schedule([weak_connection, reason]()
+                        {
+                            auto connection = weak_connection.lock();
+                            if (connection)
+                            {
+                                connection->finish_reconnect(reason);
+                            }
+                        }, std::chrono::milliseconds(10));
+                    return;
+                }
+
+                connection->invoke_user_callback("disconnected", [&]() { connection->m_disconnected(reason); });
+                connection->complete_stop_callbacks(nullptr);
+            }, nullptr);
+    }
+
+    void hub_connection_impl::invoke_user_callback(const char* name, const std::function<void()>& callback) const
+    {
+        try
+        {
+            callback();
+        }
+        catch (const std::exception& e)
+        {
+            if (m_logger.is_enabled(trace_level::error))
+            {
+                m_logger.log(trace_level::error, std::string(name).append(" callback threw an exception: ").append(e.what()));
+            }
+        }
+        catch (...)
+        {
+            if (m_logger.is_enabled(trace_level::error))
+            {
+                m_logger.log(trace_level::error, std::string(name).append(" callback threw an unknown exception"));
+            }
         }
     }
 
@@ -409,8 +654,29 @@ namespace signalr
                     }
                     break;
                 case message_type::close:
-                    // TODO
-                    break;
+                {
+                    auto close = static_cast<close_message*>(val.get());
+                    m_close_allows_reconnect = close->allow_reconnect;
+
+                    std::exception_ptr error;
+                    if (!close->error.empty())
+                    {
+                        error = std::make_exception_ptr(signalr_exception("the server closed the connection with an error: " + close->error));
+                    }
+                    else if (close->allow_reconnect)
+                    {
+                        error = std::make_exception_ptr(signalr_exception("the server closed the connection"));
+                    }
+
+                    if (m_logger.is_enabled(trace_level::info))
+                    {
+                        m_logger.log(trace_level::info, std::string("close message received. allowReconnect: ")
+                            .append(close->allow_reconnect ? "true" : "false").append(", error: ").append(close->error));
+                    }
+
+                    m_connection->stop([](std::exception_ptr) {}, error);
+                    return;
+                }
                 default:
                     throw std::runtime_error("unknown message type '" + std::to_string(static_cast<int>(val->message_type)) + "' received");
                     break;
@@ -473,6 +739,13 @@ namespace signalr
     void hub_connection_impl::invoke_hub_method(const std::string& method_name, const std::vector<signalr::value>& arguments,
         const std::string& callback_id, std::function<void()> set_completion, std::function<void(const std::exception_ptr)> set_exception) noexcept
     {
+        if (get_connection_state() == connection_state::reconnecting)
+        {
+            m_callback_manager.remove_callback(callback_id);
+            set_exception(std::make_exception_ptr(signalr_exception("cannot send data while the connection is reconnecting")));
+            return;
+        }
+
         try
         {
             invocation_message invocation(callback_id, method_name, arguments);
@@ -517,6 +790,17 @@ namespace signalr
 
     connection_state hub_connection_impl::get_connection_state() const noexcept
     {
+        {
+            std::lock_guard<std::mutex> lock(m_reconnect_lock);
+            if (m_reconnector)
+            {
+                return connection_state::reconnecting;
+            }
+            if (m_finishing_reconnect)
+            {
+                return connection_state::disconnecting;
+            }
+        }
         return m_connection->get_connection_state();
     }
 
@@ -534,6 +818,16 @@ namespace signalr
     void hub_connection_impl::set_disconnected(const std::function<void(std::exception_ptr)>& disconnected)
     {
         m_disconnected = disconnected;
+    }
+
+    void hub_connection_impl::set_reconnecting(const std::function<void(std::exception_ptr)>& reconnecting)
+    {
+        m_reconnecting = reconnecting;
+    }
+
+    void hub_connection_impl::set_reconnected(const std::function<void(const std::string&)>& reconnected)
+    {
+        m_reconnected = reconnected;
     }
 
     void hub_connection_impl::reset_send_ping()
@@ -562,7 +856,7 @@ namespace signalr
                 return;
             }
 
-            if (connection->get_connection_state() != connection_state::connected)
+            if (connection->m_connection->get_connection_state() != connection_state::connected)
             {
                 return;
             }
@@ -603,18 +897,20 @@ namespace signalr
         send_ping(shared_from_this());
         reset_server_timeout();
 
+        // A reconnect starts a new timer, so this one ends with the connection it was started for.
+        auto disconnect_cts = m_disconnect_cts;
         std::weak_ptr<hub_connection_impl> weak_connection = shared_from_this();
         timer(m_signalr_client_config.get_scheduler(),
-            [send_ping, weak_connection](std::chrono::milliseconds)
+            [send_ping, weak_connection, disconnect_cts](std::chrono::milliseconds)
             {
                 auto connection = weak_connection.lock();
 
-                if (!connection)
+                if (!connection || disconnect_cts->is_canceled())
                 {
                     return true;
                 }
 
-                if (connection->get_connection_state() != connection_state::connected)
+                if (connection->m_connection->get_connection_state() != connection_state::connected)
                 {
                     return true;
                 }
@@ -624,7 +920,7 @@ namespace signalr
 
                 if (timeNowmSeconds > connection->m_nextActivationServerTimeout.load())
                 {
-                    if (connection->get_connection_state() == connection_state::connected)
+                    if (connection->m_connection->get_connection_state() == connection_state::connected)
                     {
                         auto error_msg = std::string("server timeout (")
                             .append(std::to_string(connection->m_signalr_client_config.get_server_timeout().count()))

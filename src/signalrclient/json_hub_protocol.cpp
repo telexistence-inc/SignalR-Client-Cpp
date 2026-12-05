@@ -53,6 +53,20 @@ namespace signalr
             object["type"] = static_cast<int>(ping->message_type);
             break;
         }
+        case message_type::close:
+        {
+            auto close = static_cast<close_message const*>(hub_message);
+            object["type"] = static_cast<int>(close->message_type);
+            if (!close->error.empty())
+            {
+                object["error"] = close->error;
+            }
+            if (close->allow_reconnect)
+            {
+                object["allowReconnect"] = true;
+            }
+            break;
+        }
         // TODO: other message types
         default:
             break;
@@ -214,6 +228,33 @@ namespace signalr
         case message_type::ping:
         {
             hub_message = std::unique_ptr<signalr::hub_message>(new ping_message());
+            break;
+        }
+        case message_type::close:
+        {
+            std::string error;
+            found = obj.find("error");
+            if (found != obj.end() && !found->second.is_null())
+            {
+                if (!found->second.is_string())
+                {
+                    throw signalr_exception("Expected 'error' to be of type 'string'");
+                }
+                error = found->second.as_string();
+            }
+
+            bool allow_reconnect = false;
+            found = obj.find("allowReconnect");
+            if (found != obj.end())
+            {
+                if (!found->second.is_bool())
+                {
+                    throw signalr_exception("Expected 'allowReconnect' to be of type 'bool'");
+                }
+                allow_reconnect = found->second.as_bool();
+            }
+
+            hub_message = std::unique_ptr<signalr::hub_message>(new close_message(error, allow_reconnect));
             break;
         }
         // TODO: other message types

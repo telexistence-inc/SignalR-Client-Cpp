@@ -11,4 +11,10 @@ public class TestHub : Hub
     public Task EchoToCaller(string message) => Clients.Caller.SendAsync("Echoed", message);
 
     public string? GetHeader(string name) => Context.GetHttpContext()?.Request.Headers[name].ToString();
+
+    // Kicks the caller: the server sends a close message that does not allow reconnecting.
+    public void Abort() => Context.Abort();
+
+    // Cuts the caller's connection without a close message, like a network failure.
+    public void DropConnection() => Context.GetHttpContext()?.Abort();
 }

@@ -11,6 +11,8 @@ set (SOURCES
   json_hub_protocol.cpp
   logger.cpp
   negotiate.cpp
+  reconnect_policy.cpp
+  reconnector.cpp
   signalr_client_config.cpp
   signalr_value.cpp
   stdafx.cpp

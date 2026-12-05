@@ -61,7 +61,27 @@ std::vector<std::pair<std::string, std::shared_ptr<hub_message>>> protocol_test_
     // completion message with null result
     { "{\"invocationId\":\"1\",\"result\":null,\"type\":3}\x1e",
     std::shared_ptr<hub_message>(new completion_message("1", "", value(), true)) },
+
+    // close message without error
+    { "{\"type\":7}\x1e",
+    std::shared_ptr<hub_message>(new close_message("", false)) },
+
+    // close message with error
+    { "{\"error\":\"bye\",\"type\":7}\x1e",
+    std::shared_ptr<hub_message>(new close_message("bye", false)) },
+
+    // close message with error that allows reconnecting
+    { "{\"allowReconnect\":true,\"error\":\"bye\",\"type\":7}\x1e",
+    std::shared_ptr<hub_message>(new close_message("bye", true)) },
 };
+
+TEST(json_hub_protocol, close_message_with_explicit_defaults)
+{
+    close_message message("", false);
+    auto output = json_hub_protocol().parse_messages("{\"type\":7,\"error\":null,\"allowReconnect\":false}\x1e");
+    ASSERT_EQ(1, output.size());
+    assert_hub_message_equality(&message, output[0].get());
+}
 
 TEST(json_hub_protocol, write_message)
 {
@@ -156,6 +176,9 @@ std::vector<std::pair<std::string, std::string>> invalid_messages
     { "{\"type\":3,\"invocationId\":42}\x1e", "Expected 'invocationId' to be of type 'string'" },
     { "{\"type\":3,\"invocationId\":\"42\",\"error\":[]}\x1e", "Expected 'error' to be of type 'string'" },
     { "{\"type\":3,\"invocationId\":\"42\",\"error\":\"foo\",\"result\":true}\x1e", "The 'error' and 'result' properties are mutually exclusive." },
+
+    { "{\"type\":7,\"error\":42}\x1e", "Expected 'error' to be of type 'string'" },
+    { "{\"type\":7,\"allowReconnect\":\"yes\"}\x1e", "Expected 'allowReconnect' to be of type 'bool'" },
 };
 
 TEST(json_hub_protocol, invalid_messages_throw)

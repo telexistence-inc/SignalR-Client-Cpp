@@ -9,6 +9,9 @@
 #include <memory>
 #include "websocket_client.h"
 #include "http_client.h"
+#include "reconnect_policy.h"
+#include <chrono>
+#include <vector>
 
 namespace signalr
 {
@@ -35,6 +38,12 @@ namespace signalr
 
         SIGNALRCLIENT_API hub_connection_builder& skip_negotiation(bool skip = true);
 
+        // Reconnects after the connection is lost (not after stop() or a failed start()), see reconnect_policy.
+        // Without arguments: fixed_delays_reconnect_policy, i.e. after 0, 2, 10 and 30 seconds.
+        SIGNALRCLIENT_API hub_connection_builder& with_automatic_reconnect();
+        SIGNALRCLIENT_API hub_connection_builder& with_automatic_reconnect(std::vector<std::chrono::milliseconds> delays);
+        SIGNALRCLIENT_API hub_connection_builder& with_automatic_reconnect(std::shared_ptr<reconnect_policy> policy);
+
 #ifdef USE_MSGPACK
         SIGNALRCLIENT_API hub_connection_builder& with_messagepack_hub_protocol();
 #endif
@@ -50,5 +59,6 @@ namespace signalr
         std::function<std::shared_ptr<http_client>(const signalr_client_config&)> m_http_client_factory;
         bool m_skip_negotiation = false;
         bool m_use_messagepack = false;
+        std::shared_ptr<reconnect_policy> m_reconnect_policy;
     };
 }

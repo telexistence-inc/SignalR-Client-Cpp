@@ -61,6 +61,7 @@ void test_websocket_client::start(const std::string& url, std::function<void(std
 {
     std::lock_guard<std::mutex> lock(m_receive_lock);
     m_stopped = false;
+    m_receive_exception = nullptr;
     m_receive_message_event = manual_reset_event<bool>();
     m_receive_waiting = manual_reset_event<void>();
     m_receive_loop_not_running.cancel();
