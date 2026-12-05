@@ -10,13 +10,15 @@
 #include "url_builder.h"
 #include "trace_log_writer.h"
 #include "signalrclient/signalr_exception.h"
-#include "default_http_client.h"
 #include "case_insensitive_comparison_utils.h"
 #include "completion_event.h"
 #include <assert.h>
 #include "signalrclient/websocket_client.h"
-#include "default_websocket_client.h"
 #include "signalr_default_scheduler.h"
+#ifdef USE_BEAST
+#include "beast/beast_http_client.h"
+#include "beast/beast_websocket_client.h"
+#endif
 
 namespace signalr
 {
@@ -38,17 +40,15 @@ namespace signalr
         }
         else
         {
-#ifdef USE_CPPRESTSDK
-            m_http_client_factory = [](const signalr_client_config& signalr_client_config) { return std::unique_ptr<class http_client>(new default_http_client(signalr_client_config)); };
+#ifdef USE_BEAST
+            m_http_client_factory = create_beast_http_client;
 #endif
         }
 
         if (websocket_factory == nullptr)
         {
-#ifdef USE_CPPRESTSDK
-#if false
-            websocket_factory = [](const signalr_client_config& signalr_client_config) { return std::make_shared<default_websocket_client>(signalr_client_config); };
-#endif
+#ifdef USE_BEAST
+            websocket_factory = create_beast_websocket_client;
 #endif
         }
 

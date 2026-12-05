@@ -90,7 +90,7 @@ namespace signalr
 
     hub_connection hub_connection_builder::build()
     {
-#ifndef USE_CPPRESTSDK
+#ifndef USE_BEAST
         if (m_http_client_factory == nullptr)
         {
             throw std::runtime_error("An http client must be provided using 'with_http_client_factory' on the builder.");

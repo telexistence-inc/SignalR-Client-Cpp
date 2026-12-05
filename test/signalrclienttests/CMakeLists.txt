@@ -21,6 +21,15 @@ set (SOURCES
   signalr_default_scheduler_tests.cpp
 )
 
+if(USE_BEAST)
+  list (APPEND SOURCES
+    beast_http_client_tests.cpp
+    beast_url_target_tests.cpp
+    beast_websocket_client_tests.cpp
+    loopback_server.cpp
+  )
+endif()
+
 if(USE_MSGPACK)
   list (APPEND SOURCES
     binary_message_formatter_tests.cpp
@@ -39,8 +48,6 @@ list (APPEND SOURCES
   ../../src/signalrclient/cancellation_token.cpp
   ../../src/signalrclient/cancellation_token_source.cpp
   ../../src/signalrclient/connection_impl.cpp
-  ../../src/signalrclient/default_http_client.cpp
-  ../../src/signalrclient/default_websocket_client.cpp
   ../../src/signalrclient/handshake_protocol.cpp
   ../../src/signalrclient/hub_connection.cpp
   ../../src/signalrclient/hub_connection_builder.cpp
@@ -61,6 +68,16 @@ list (APPEND SOURCES
   ../../third_party_code/cpprestsdk/uri_builder.cpp
 )
 
+if(USE_BEAST)
+  list (APPEND SOURCES
+    ../../src/signalrclient/beast/asio_runtime.cpp
+    ../../src/signalrclient/beast/beast_http_client.cpp
+    ../../src/signalrclient/beast/beast_websocket_client.cpp
+    ../../src/signalrclient/beast/tls_context.cpp
+    ../../src/signalrclient/beast/url_target.cpp
+  )
+endif()
+
 if(USE_MSGPACK)
   list (APPEND SOURCES
     ../../src/signalrclient/binary_message_formatter.cpp
@@ -78,10 +95,16 @@ add_executable (signalrclienttests ${SOURCES})
 set(libraries)
 
 if(USE_MSGPACK)
+  target_compile_definitions(signalrclienttests PRIVATE USE_MSGPACK)
   list (APPEND libraries ${MSGPACK_LIB})
 endif() # USE_MSGPACK
 
 list (APPEND libraries ${JSONCPP_LIB})
+
+if(USE_BEAST)
+  target_compile_definitions(signalrclienttests PRIVATE USE_BEAST)
+  list (APPEND libraries Boost::headers OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+endif() # USE_BEAST
 
 list (APPEND libraries gtest)
 
