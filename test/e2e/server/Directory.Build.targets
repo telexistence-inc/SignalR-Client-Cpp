@@ -1,0 +1,2 @@
+<!-- Stops MSBuild from importing the repository's Arcade-based Directory.Build.targets. -->
+<Project />
