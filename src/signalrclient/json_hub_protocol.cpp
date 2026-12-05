@@ -19,6 +19,7 @@ namespace signalr
         switch (hub_message->message_type)
         {
         case message_type::invocation:
+        case message_type::stream_invocation:
         {
             auto invocation = static_cast<invocation_message const*>(hub_message);
             object["type"] = static_cast<int>(invocation->message_type);
@@ -46,6 +47,13 @@ namespace signalr
             object["type"] = static_cast<int>(stream_item->message_type);
             object["invocationId"] = stream_item->invocation_id;
             object["item"] = createJson(stream_item->item);
+            break;
+        }
+        case message_type::cancel_invocation:
+        {
+            auto cancel = static_cast<cancel_invocation_message const*>(hub_message);
+            object["type"] = static_cast<int>(cancel->message_type);
+            object["invocationId"] = cancel->invocation_id;
             break;
         }
         case message_type::completion:
@@ -145,9 +153,11 @@ namespace signalr
 #pragma warning (push)
         // not all cases handled (we have a default so it's fine)
 #pragma warning (disable: 4061)
-        switch (static_cast<message_type>(static_cast<int>(found->second.as_double())))
+        auto type = static_cast<message_type>(static_cast<int>(found->second.as_double()));
+        switch (type)
         {
         case message_type::invocation:
+        case message_type::stream_invocation:
         {
             found = obj.find("target");
             if (found == obj.end())
@@ -202,9 +212,32 @@ namespace signalr
                 }
             }
 
-            hub_message = std::unique_ptr<signalr::hub_message>(new invocation_message(invocation_id,
-                obj.find("target")->second.as_string(), obj.find("arguments")->second.as_array(), stream_ids));
+            const auto& target = obj.find("target")->second.as_string();
+            const auto& arguments = obj.find("arguments")->second.as_array();
+            if (type == message_type::stream_invocation)
+            {
+                hub_message = std::unique_ptr<signalr::hub_message>(new stream_invocation_message(invocation_id, target, arguments, stream_ids));
+            }
+            else
+            {
+                hub_message = std::unique_ptr<signalr::hub_message>(new invocation_message(invocation_id, target, arguments, stream_ids));
+            }
 
+            break;
+        }
+        case message_type::cancel_invocation:
+        {
+            found = obj.find("invocationId");
+            if (found == obj.end())
+            {
+                throw signalr_exception("Field 'invocationId' not found for 'cancel_invocation' message");
+            }
+            if (!found->second.is_string())
+            {
+                throw signalr_exception("Expected 'invocationId' to be of type 'string'");
+            }
+
+            hub_message = std::unique_ptr<signalr::hub_message>(new cancel_invocation_message(found->second.as_string()));
             break;
         }
         case message_type::stream_item:

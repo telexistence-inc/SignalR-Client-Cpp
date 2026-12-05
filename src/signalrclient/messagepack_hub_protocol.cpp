@@ -188,12 +188,13 @@ namespace signalr
         switch (hub_message->message_type)
         {
         case message_type::invocation:
+        case message_type::stream_invocation:
         {
             auto invocation = static_cast<invocation_message const*>(hub_message);
 
             packer.pack_array(6);
 
-            packer.pack_int(static_cast<int>(message_type::invocation));
+            packer.pack_int(static_cast<int>(invocation->message_type));
             // Headers
             packer.pack_map(0);
 
@@ -236,6 +237,19 @@ namespace signalr
             packer.pack_str(static_cast<uint32_t>(stream_item->invocation_id.length()));
             packer.pack_str_body(stream_item->invocation_id.data(), static_cast<uint32_t>(stream_item->invocation_id.length()));
             pack_messagepack(stream_item->item, packer);
+
+            break;
+        }
+        case message_type::cancel_invocation:
+        {
+            auto cancel = static_cast<cancel_invocation_message const*>(hub_message);
+
+            packer.pack_array(3);
+            packer.pack_int(static_cast<int>(message_type::cancel_invocation));
+            // Headers
+            packer.pack_map(0);
+            packer.pack_str(static_cast<uint32_t>(cancel->invocation_id.length()));
+            packer.pack_str_body(cancel->invocation_id.data(), static_cast<uint32_t>(cancel->invocation_id.length()));
 
             break;
         }
@@ -368,6 +382,7 @@ namespace signalr
             switch (static_cast<message_type>(type))
             {
             case message_type::invocation:
+            case message_type::stream_invocation:
             {
                 if (num_elements_of_message < 5)
                 {
@@ -429,9 +444,36 @@ namespace signalr
                     }
                 }
 
-                vec.emplace_back(std::unique_ptr<hub_message>(
-                    new invocation_message(std::move(invocation_id), std::move(target), std::move(args), std::move(stream_ids))));
+                if (static_cast<message_type>(type) == message_type::stream_invocation)
+                {
+                    vec.emplace_back(std::unique_ptr<hub_message>(
+                        new stream_invocation_message(std::move(invocation_id), std::move(target), std::move(args), std::move(stream_ids))));
+                }
+                else
+                {
+                    vec.emplace_back(std::unique_ptr<hub_message>(
+                        new invocation_message(std::move(invocation_id), std::move(target), std::move(args), std::move(stream_ids))));
+                }
 
+                break;
+            }
+            case message_type::cancel_invocation:
+            {
+                if (num_elements_of_message < 3)
+                {
+                    throw signalr_exception("cancel_invocation message has too few properties");
+                }
+
+                // HEADERS
+                ++msgpack_obj_index;
+
+                if (msgpack_obj_index->type != msgpack::type::STR)
+                {
+                    throw signalr_exception("reading 'invocationId' as string failed");
+                }
+
+                vec.emplace_back(std::unique_ptr<hub_message>(new cancel_invocation_message(
+                    std::string(msgpack_obj_index->via.str.ptr, msgpack_obj_index->via.str.size))));
                 break;
             }
             case message_type::stream_item:

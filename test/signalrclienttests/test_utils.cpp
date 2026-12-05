@@ -163,6 +163,7 @@ void assert_hub_message_equality(signalr::hub_message* expected, signalr::hub_me
     switch (expected->message_type)
     {
     case message_type::invocation:
+    case message_type::stream_invocation:
     {
         auto expected_message = reinterpret_cast<invocation_message*>(expected);
         auto actual_message = reinterpret_cast<invocation_message*>(actual);
@@ -180,6 +181,12 @@ void assert_hub_message_equality(signalr::hub_message* expected, signalr::hub_me
 
         ASSERT_STREQ(expected_message->invocation_id.data(), actual_message->invocation_id.data());
         assert_signalr_value_equality(expected_message->item, actual_message->item);
+        break;
+    }
+    case message_type::cancel_invocation:
+    {
+        ASSERT_STREQ(reinterpret_cast<cancel_invocation_message*>(expected)->invocation_id.data(),
+            reinterpret_cast<cancel_invocation_message*>(actual)->invocation_id.data());
         break;
     }
     case message_type::completion:

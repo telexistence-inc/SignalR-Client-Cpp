@@ -14,6 +14,7 @@ set (SOURCES
   reconnect_policy.cpp
   reconnector.cpp
   client_stream_state.cpp
+  server_stream_state.cpp
   signalr_client_config.cpp
   signalr_value.cpp
   stdafx.cpp

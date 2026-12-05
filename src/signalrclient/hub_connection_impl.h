@@ -16,6 +16,8 @@
 #include "reconnector.h"
 #include "client_stream_state.h"
 #include "signalrclient/client_stream.h"
+#include "server_stream_state.h"
+#include "signalrclient/server_stream.h"
 #include "signalrclient/reconnect_policy.h"
 
 namespace signalr
@@ -46,6 +48,9 @@ namespace signalr
             std::function<void(const signalr::value&, std::exception_ptr)> callback) noexcept;
         void send(const std::string& method_name, const std::vector<signalr::value>& arguments, const std::vector<std::shared_ptr<client_stream>>& streams,
             std::function<void(std::exception_ptr)> callback) noexcept;
+        std::shared_ptr<server_stream> stream(const std::string& method_name, const std::vector<signalr::value>& arguments,
+            const std::vector<std::shared_ptr<client_stream>>& streams, std::function<void(const signalr::value&)> on_item,
+            std::function<void(std::exception_ptr)> on_complete) noexcept;
 
         void start(std::function<void(std::exception_ptr)> callback) noexcept;
         void stop(std::function<void(std::exception_ptr)> callback, bool is_dtor = false) noexcept;
@@ -79,6 +84,10 @@ namespace signalr
         // Counts start attempts; a stream only sends on the connection its invocation went out on.
         std::atomic<uint64_t> m_connection_generation;
         std::atomic<uint64_t> m_next_stream_id;
+
+        // Server-to-client streams of the current connection by invocation id; their completion is in m_callback_manager.
+        std::mutex m_server_streams_lock;
+        std::unordered_map<std::string, std::shared_ptr<server_stream_state>> m_server_streams;
 
         std::atomic<int64_t> m_nextActivationServerTimeout;
         std::atomic<int64_t> m_nextActivationSendPing;
@@ -116,14 +125,21 @@ namespace signalr
 
         void process_message(std::string&& message);
 
-        void invoke_hub_method(const std::string& method_name, const std::vector<signalr::value>& arguments,
+        // invocation_type is message_type::invocation or message_type::stream_invocation.
+        void invoke_hub_method(message_type invocation_type, const std::string& method_name, const std::vector<signalr::value>& arguments,
             const std::vector<std::shared_ptr<client_stream_state>>& streams, const std::string& callback_id,
             std::function<void()> set_completion, std::function<void(const std::exception_ptr)> set_exception) noexcept;
         bool bind_streams(const std::vector<std::shared_ptr<client_stream_state>>& streams, std::vector<std::string>& stream_ids);
         void send_stream_message(uint64_t connection_generation, const hub_message& message, std::function<void(std::exception_ptr)> callback);
         static std::vector<std::shared_ptr<client_stream_state>> states_of(const std::vector<std::shared_ptr<client_stream>>& streams);
         static void fail_streams(const std::vector<std::shared_ptr<client_stream_state>>& streams, std::exception_ptr error);
+        // The invocation the streams belong to completed; error is nullptr if it succeeded.
+        static void end_streams(const std::vector<std::shared_ptr<client_stream_state>>& streams, std::exception_ptr error);
         bool invoke_callback(completion_message* completion);
+
+        std::shared_ptr<server_stream_state> find_server_stream(const std::string& invocation_id);
+        bool remove_server_stream(const std::string& invocation_id);
+        void cancel_server_stream(const std::string& invocation_id, const std::vector<std::shared_ptr<client_stream_state>>& streams);
 
         void reset_send_ping();
         void reset_server_timeout();

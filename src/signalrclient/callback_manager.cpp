@@ -71,15 +71,16 @@ namespace signalr
 
     void callback_manager::clear(const char* error)
     {
+        decltype(m_callbacks) callbacks;
         {
             std::lock_guard<std::mutex> lock(m_map_lock);
+            callbacks.swap(m_callbacks);
+        }
 
-            for (auto& kvp : m_callbacks)
-            {
-                kvp.second(error, signalr::value());
-            }
-
-            m_callbacks.clear();
+        // outside the lock: a callback may register a new invocation
+        for (auto& kvp : callbacks)
+        {
+            kvp.second(error, signalr::value());
         }
     }
 

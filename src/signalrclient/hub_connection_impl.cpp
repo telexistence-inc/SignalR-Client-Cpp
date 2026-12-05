@@ -21,6 +21,29 @@ namespace signalr
         static std::function<void(const char*, const signalr::value&)> create_hub_invocation_callback(const logger& logger,
             const std::function<void(const signalr::value&)>& set_result,
             const std::function<void(const std::exception_ptr e)>& set_exception);
+
+        // Logs what a user callback throws instead of letting it end the connection.
+        void run_user_callback(const logger& logger, const char* name, const std::function<void()>& callback)
+        {
+            try
+            {
+                callback();
+            }
+            catch (const std::exception& e)
+            {
+                if (logger.is_enabled(trace_level::error))
+                {
+                    logger.log(trace_level::error, std::string(name).append(" callback threw an exception: ").append(e.what()));
+                }
+            }
+            catch (...)
+            {
+                if (logger.is_enabled(trace_level::error))
+                {
+                    logger.log(trace_level::error, std::string(name).append(" callback threw an unknown exception"));
+                }
+            }
+        }
     }
 
     std::shared_ptr<hub_connection_impl> hub_connection_impl::create(const std::string& url, std::unique_ptr<hub_protocol>&& hub_protocol,
@@ -88,6 +111,11 @@ namespace signalr
                 }
 
                 connection->m_callback_manager.clear("connection was stopped before invocation result was received");
+                {
+                    // clearing the callbacks has ended these streams
+                    std::lock_guard<std::mutex> lock(connection->m_server_streams_lock);
+                    connection->m_server_streams.clear();
+                }
 
                 connection->handle_disconnected(exception);
             }
@@ -545,24 +573,7 @@ namespace signalr
 
     void hub_connection_impl::invoke_user_callback(const char* name, const std::function<void()>& callback) const
     {
-        try
-        {
-            callback();
-        }
-        catch (const std::exception& e)
-        {
-            if (m_logger.is_enabled(trace_level::error))
-            {
-                m_logger.log(trace_level::error, std::string(name).append(" callback threw an exception: ").append(e.what()));
-            }
-        }
-        catch (...)
-        {
-            if (m_logger.is_enabled(trace_level::error))
-            {
-                m_logger.log(trace_level::error, std::string(name).append(" callback threw an unknown exception"));
-            }
-        }
+        run_user_callback(m_logger, name, callback);
     }
 
     void hub_connection_impl::process_message(std::string&& response)
@@ -638,12 +649,24 @@ namespace signalr
                     // Sent to server only, should not be received by client
                     throw std::runtime_error("Received unexpected message type 'StreamInvocation'");
                 case message_type::stream_item:
-                    // server-to-client streaming (StreamInvocation) is not supported, so no stream is expecting this
-                    m_logger.log(trace_level::info, "ignoring a stream item from the server");
+                {
+                    auto stream_item = static_cast<stream_item_message*>(val.get());
+                    auto stream = find_server_stream(stream_item->invocation_id);
+                    if (stream)
+                    {
+                        stream->deliver(stream_item->item);
+                    }
+                    else if (m_logger.is_enabled(trace_level::info))
+                    {
+                        // e.g. an item that was on its way when the stream was canceled
+                        m_logger.log(trace_level::info, std::string("no stream found for id: ").append(stream_item->invocation_id));
+                    }
                     break;
+                }
                 case message_type::completion:
                 {
                     auto completion = static_cast<completion_message*>(val.get());
+                    remove_server_stream(completion->invocation_id);
                     invoke_callback(completion);
                     break;
                 }
@@ -736,30 +759,135 @@ namespace signalr
         const std::vector<std::shared_ptr<client_stream>>& streams, std::function<void(const signalr::value&, std::exception_ptr)> callback) noexcept
     {
         auto stream_states = states_of(streams);
-        // the server ignores items for an invocation that has completed
-        auto end_streams = [stream_states](std::exception_ptr error)
-        {
-            if (!stream_states.empty())
-            {
-                fail_streams(stream_states, error ? error : std::make_exception_ptr(signalr_exception("the invocation of this stream has completed")));
-            }
-        };
 
         const auto& callback_id = m_callback_manager.register_callback(
             create_hub_invocation_callback(m_logger,
-                [callback, end_streams](const signalr::value& result) { end_streams(nullptr); callback(result, nullptr); },
-                [callback, end_streams](const std::exception_ptr e) { end_streams(e); callback(signalr::value(), e); }));
+                [callback, stream_states](const signalr::value& result) { end_streams(stream_states, nullptr); callback(result, nullptr); },
+                [callback, stream_states](const std::exception_ptr e) { end_streams(stream_states, e); callback(signalr::value(), e); }));
 
-        invoke_hub_method(method_name, arguments, stream_states, callback_id, nullptr,
+        invoke_hub_method(message_type::invocation, method_name, arguments, stream_states, callback_id, nullptr,
             [callback](const std::exception_ptr e){ callback(signalr::value(), e); });
     }
 
     void hub_connection_impl::send(const std::string& method_name, const std::vector<signalr::value>& arguments,
         const std::vector<std::shared_ptr<client_stream>>& streams, std::function<void(std::exception_ptr)> callback) noexcept
     {
-        invoke_hub_method(method_name, arguments, states_of(streams), "",
+        invoke_hub_method(message_type::invocation, method_name, arguments, states_of(streams), "",
             [callback]() { callback(nullptr); },
             [callback](const std::exception_ptr e){ callback(e); });
+    }
+
+    std::shared_ptr<server_stream> hub_connection_impl::stream(const std::string& method_name, const std::vector<signalr::value>& arguments,
+        const std::vector<std::shared_ptr<client_stream>>& streams, std::function<void(const signalr::value&)> on_item,
+        std::function<void(std::exception_ptr)> on_complete) noexcept
+    {
+        auto logger = m_logger;
+        auto state = std::make_shared<server_stream_state>(
+            [logger, on_item](const signalr::value& item)
+            {
+                if (on_item)
+                {
+                    run_user_callback(logger, "stream item", [&]() { on_item(item); });
+                }
+            },
+            [logger, on_complete](std::exception_ptr error)
+            {
+                if (on_complete)
+                {
+                    run_user_callback(logger, "stream completion", [&]() { on_complete(error); });
+                }
+            });
+        auto stream_states = states_of(streams);
+
+        const auto callback_id = m_callback_manager.register_callback(
+            create_hub_invocation_callback(m_logger,
+                [state, stream_states](const signalr::value&) { end_streams(stream_states, nullptr); state->finish(nullptr); },
+                [state, stream_states](const std::exception_ptr e) { end_streams(stream_states, e); state->finish(e); }));
+
+        // registered before the invocation goes out, so that no item arrives before its stream
+        {
+            std::lock_guard<std::mutex> lock(m_server_streams_lock);
+            m_server_streams[callback_id] = state;
+        }
+
+        std::weak_ptr<hub_connection_impl> weak_connection = shared_from_this();
+        state->attach([weak_connection, callback_id, stream_states]()
+            {
+                auto connection = weak_connection.lock();
+                if (connection)
+                {
+                    connection->cancel_server_stream(callback_id, stream_states);
+                }
+            });
+
+        invoke_hub_method(message_type::stream_invocation, method_name, arguments, stream_states, callback_id, nullptr,
+            [weak_connection, callback_id, state](const std::exception_ptr e)
+            {
+                auto connection = weak_connection.lock();
+                if (connection)
+                {
+                    connection->remove_server_stream(callback_id);
+                }
+                state->finish(e);
+            });
+
+        return std::shared_ptr<server_stream>(new server_stream(state));
+    }
+
+    std::shared_ptr<server_stream_state> hub_connection_impl::find_server_stream(const std::string& invocation_id)
+    {
+        std::lock_guard<std::mutex> lock(m_server_streams_lock);
+        auto found = m_server_streams.find(invocation_id);
+        return found == m_server_streams.end() ? nullptr : found->second;
+    }
+
+    bool hub_connection_impl::remove_server_stream(const std::string& invocation_id)
+    {
+        std::lock_guard<std::mutex> lock(m_server_streams_lock);
+        return m_server_streams.erase(invocation_id) != 0;
+    }
+
+    void hub_connection_impl::cancel_server_stream(const std::string& invocation_id, const std::vector<std::shared_ptr<client_stream_state>>& streams)
+    {
+        fail_streams(streams, std::make_exception_ptr(signalr_exception("the invocation of this stream was canceled")));
+
+        // not registered anymore: the stream completed, or its connection was lost
+        if (!remove_server_stream(invocation_id))
+        {
+            return;
+        }
+        // the server completes a canceled stream; that completion is ignored now
+        m_callback_manager.remove_callback(invocation_id);
+
+        try
+        {
+            cancel_invocation_message cancel(invocation_id);
+            auto logger = m_logger;
+            m_connection->send(m_protocol->write_message(&cancel), m_protocol->transfer_format(), [logger](std::exception_ptr exception)
+                {
+                    if (exception)
+                    {
+                        logger.log(trace_level::warning, "failed to send the cancellation of a stream");
+                    }
+                });
+            reset_send_ping();
+        }
+        catch (const std::exception& e)
+        {
+            if (m_logger.is_enabled(trace_level::warning))
+            {
+                m_logger.log(trace_level::warning, std::string("failed to send the cancellation of a stream: ").append(e.what()));
+            }
+        }
+    }
+
+    void hub_connection_impl::end_streams(const std::vector<std::shared_ptr<client_stream_state>>& streams, std::exception_ptr error)
+    {
+        // the server ignores items for an invocation that has completed
+        if (!streams.empty())
+        {
+            fail_streams(streams, error ? error : std::make_exception_ptr(signalr_exception("the invocation of this stream has completed")));
+        }
     }
 
     std::vector<std::shared_ptr<client_stream_state>> hub_connection_impl::states_of(const std::vector<std::shared_ptr<client_stream>>& streams)
@@ -820,7 +948,7 @@ namespace signalr
         }
     }
 
-    void hub_connection_impl::invoke_hub_method(const std::string& method_name, const std::vector<signalr::value>& arguments,
+    void hub_connection_impl::invoke_hub_method(message_type invocation_type, const std::string& method_name, const std::vector<signalr::value>& arguments,
         const std::vector<std::shared_ptr<client_stream_state>>& streams, const std::string& callback_id,
         std::function<void()> set_completion, std::function<void(const std::exception_ptr)> set_exception) noexcept
     {
@@ -847,8 +975,17 @@ namespace signalr
 
         try
         {
-            invocation_message invocation(callback_id, method_name, arguments, stream_ids);
-            auto message = m_protocol->write_message(&invocation);
+            std::string message;
+            if (invocation_type == message_type::stream_invocation)
+            {
+                stream_invocation_message invocation(callback_id, method_name, arguments, stream_ids);
+                message = m_protocol->write_message(&invocation);
+            }
+            else
+            {
+                invocation_message invocation(callback_id, method_name, arguments, stream_ids);
+                message = m_protocol->write_message(&invocation);
+            }
             auto connection_generation = m_connection_generation.load();
 
             // weak_ptr prevents a circular dependency leading to memory leak and other problems
