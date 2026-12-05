@@ -20,10 +20,6 @@ else()
   string(APPEND EXTRA_FLAGS " -D_SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING")
 endif()
 
-if(USE_MSGPACK)
-  string(APPEND EXTRA_FLAGS " -DUSE_MSGPACK")
-endif()
-
 if(INJECT_HEADER_AFTER_STDAFX)
   string(APPEND EXTRA_FLAGS " -DINJECT_HEADER_AFTER_STDAFX=${INJECT_HEADER_AFTER_STDAFX}")
 endif()
@@ -47,8 +43,14 @@ set(JSONCPP_LIB "jsoncpp_static" CACHE STRING "jsoncpp target name")
 endif()
 
 if(USE_MSGPACK)
-  find_package(msgpack-cxx CONFIG REQUIRED)
-  set(MSGPACK_LIB "msgpack-cxx")
+  # msgpack-cxx 4+; Ubuntu 22.04 only has msgpack 3, whose C++ headers are the msgpackc-cxx target.
+  find_package(msgpack-cxx CONFIG QUIET)
+  if(msgpack-cxx_FOUND)
+    set(MSGPACK_LIB "msgpack-cxx")
+  else()
+    find_package(msgpack CONFIG REQUIRED)
+    set(MSGPACK_LIB "msgpackc-cxx")
+  endif()
 endif()
 
 include_directories (include)
@@ -61,7 +63,11 @@ if(USE_CPPRESTSDK)
     endif()
 
     find_package(OpenSSL 1.0.0 REQUIRED)
-    find_package(Boost REQUIRED COMPONENTS system thread chrono)
+    # On Linux the cpprestsdk::cpprest target brings its own Boost; Boost 1.89+ no longer has a
+    # compiled boost_system to find.
+    if(APPLE)
+      find_package(Boost REQUIRED COMPONENTS system thread chrono)
+    endif()
   endif()
 endif()
 

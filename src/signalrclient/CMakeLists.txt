@@ -40,6 +40,16 @@ include_directories(
 
 add_library (microsoft-signalr ${SOURCES})
 
+set_target_properties(microsoft-signalr PROPERTIES VERSION 0.1.0 SOVERSION 0)
+
+# The public headers change the class layout and API with these, so consumers must see them too.
+if(USE_CPPRESTSDK)
+  target_compile_definitions(microsoft-signalr PUBLIC USE_CPPRESTSDK)
+endif()
+if(USE_MSGPACK)
+  target_compile_definitions(microsoft-signalr PUBLIC USE_MSGPACK)
+endif()
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
     if(WERROR)
         target_compile_options(microsoft-signalr PRIVATE /WX)
@@ -75,17 +85,16 @@ target_link_libraries(microsoft-signalr PUBLIC ${JSONCPP_LIB})
 if(NOT USE_CPPRESTSDK)
   target_link_libraries(microsoft-signalr)
 else()
-  set_target_properties(microsoft-signalr PROPERTIES COMPILE_FLAGS "-DUSE_CPPRESTSDK" )
-
   if(APPLE)
     target_link_libraries(microsoft-signalr
       PUBLIC ${CPPREST_LIB}
       PRIVATE OpenSSL::SSL Boost::boost Boost::system Boost::chrono Boost::thread
     )
   elseif(NOT WIN32)
+    # Public: signalr_client_config.h includes cpprest's Boost.Asio SSL code, which calls OpenSSL
+    # from every consumer, and Debian's cpprestsdk::cpprest does not export OpenSSL.
     target_link_libraries(microsoft-signalr
-      PUBLIC ${CPPREST_LIB} Boost::system
-      PRIVATE OpenSSL::SSL
+      PUBLIC ${CPPREST_LIB} OpenSSL::SSL
     )
   else()
     target_link_libraries(microsoft-signalr
@@ -115,11 +124,11 @@ configure_file(microsoft-signalr-config.in.cmake "${CMAKE_CURRENT_BINARY_DIR}/mi
 
 install(
   FILES ${CMAKE_CURRENT_BINARY_DIR}/microsoft-signalr-config.cmake
-  DESTINATION ${CMAKE_INSTALL_LIBDIR}/share/microsoft-signalr
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/microsoft-signalr
 )
 
 install(EXPORT microsoft-signalr-targets
   FILE microsoft-signalr-targets.cmake
   NAMESPACE microsoft-signalr::
-  DESTINATION ${CMAKE_INSTALL_LIBDIR}/share/microsoft-signalr
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/microsoft-signalr
 )
