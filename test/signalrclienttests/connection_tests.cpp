@@ -640,6 +640,49 @@ TEST(connection_impl_start, negotiate_follows_redirect)
     ASSERT_EQ("ws://redirected/?id=f7707523-307d-4cba-9abf-3eef701241e8", connectUrl);
 }
 
+TEST(connection_impl_start, skip_negotiation_keeps_tls_for_wss_url)
+{
+    std::shared_ptr<log_writer> writer(std::make_shared<memory_log_writer>());
+
+    bool http_client_called = false;
+    auto http_client = std::shared_ptr<test_http_client>(new test_http_client([&http_client_called](const std::string&, http_request, cancellation_token)
+        {
+            http_client_called = true;
+            return http_response{ 404, "" };
+        }));
+
+    auto websocket_client = std::make_shared<test_websocket_client>();
+
+    std::string connectUrl;
+    websocket_client->set_connect_function([&connectUrl](const std::string& url, std::function<void(std::exception_ptr)> callback)
+        {
+            connectUrl = url;
+            callback(nullptr);
+        });
+
+    auto connection =
+        connection_impl::create("wss://fake/hub", trace_level::info, writer,
+            [http_client](const signalr_client_config& config) {
+                http_client->set_scheduler(config.get_scheduler());
+                return http_client;
+            }, [websocket_client](const signalr_client_config& config)
+            {
+                websocket_client->set_config(config);
+                return websocket_client;
+            }, /* skip_negotiation */ true);
+
+    auto mre = manual_reset_event<void>();
+    connection->start([&mre](std::exception_ptr exception)
+        {
+            mre.set(exception);
+        });
+
+    mre.get();
+
+    ASSERT_FALSE(http_client_called);
+    ASSERT_EQ("wss://fake/hub?id=", connectUrl);
+}
+
 TEST(connection_impl_start, negotiate_redirect_uses_accessToken)
 {
     std::shared_ptr<log_writer> writer(std::make_shared<memory_log_writer>());

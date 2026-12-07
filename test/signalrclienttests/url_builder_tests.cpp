@@ -28,6 +28,26 @@ TEST(url_builder_connect_webSockets, url_correct_if_query_string_not_empty)
         url_builder::build_connect("http://fake/", transport_type::websockets, "q1=1&q2=2"));
 }
 
+TEST(url_builder_connect_webSockets, keeps_tls_for_https)
+{
+    ASSERT_EQ("wss://fake/?q1=1", url_builder::build_connect("https://fake/", transport_type::websockets, "q1=1"));
+}
+
+TEST(url_builder_connect_webSockets, keeps_tls_for_wss)
+{
+    ASSERT_EQ("wss://fake/?q1=1", url_builder::build_connect("wss://fake/", transport_type::websockets, "q1=1"));
+}
+
+TEST(url_builder_connect_webSockets, keeps_tls_for_uppercase_wss)
+{
+    ASSERT_EQ("wss://fake/?q1=1", url_builder::build_connect("WSS://fake/", transport_type::websockets, "q1=1"));
+}
+
+TEST(url_builder_connect_webSockets, keeps_ws_for_ws)
+{
+    ASSERT_EQ("ws://fake/?q1=1", url_builder::build_connect("ws://fake/", transport_type::websockets, "q1=1"));
+}
+
 TEST(url_builder_connect, url_correct_if_query_string_not_empty_and_adding_query_string)
 {
     ASSERT_EQ(
