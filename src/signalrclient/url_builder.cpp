@@ -14,7 +14,8 @@ namespace signalr
         {
             if (transport == transport_type::websockets)
             {
-                if (builder.scheme() == "https")
+                const auto& scheme = builder.scheme();
+                if (scheme == "https" || scheme == "wss")
                 {
                     builder.set_scheme("wss");
                 }
